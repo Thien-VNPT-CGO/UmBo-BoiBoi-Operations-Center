@@ -457,7 +457,12 @@ export function haravanProxy(): Plugin {
   const handler = async (req: ProxyRequest, res: ProxyResponse) => {
     const started = Date.now();
     const rawUrl = req.url ?? "/";
-    const path = rawUrl.startsWith("/") ? rawUrl : `/${rawUrl}`;
+    const normalizedUrl = rawUrl.startsWith("/") ? rawUrl : `/${rawUrl}`;
+    // Tách query string ra khỏi path: Haravan xác thực Callback URL bằng
+    //   GET /api/haravan/<store>/webhook?hub.mode=subscribe&hub.verify_token=...&hub.challenge=...
+    // Nếu để nguyên query trong path, route không khớp và bị chặn 403.
+    const [path, queryString = ""] = normalizedUrl.split("?");
+    const query = new URLSearchParams(queryString);
     const method = (req.method ?? "GET").toUpperCase();
 
     // GET /api/haravan/health — tổng hợp mọi cửa hàng, không lộ token.
@@ -544,6 +549,28 @@ export function haravanProxy(): Plugin {
 
     // Webhook Haravan: POST /api/haravan/<store>/webhook
     if (rest === "/webhook" || rest === "/webhooks") {
+      // Bước "Đăng ký webhook" trên Haravan Admin kiểm tra Callback URL bằng
+      // GET kiểu Meta: gửi hub.verify_token (chính là secret) + hub.challenge,
+      // và chỉ chấp nhận khi máy chủ trả lại nguyên văn hub.challenge.
+      if (method === "GET" && (query.get("hub.mode") === "subscribe" || query.has("hub.challenge"))) {
+        const verifyToken = (query.get("hub.verify_token") ?? "").trim();
+        const challenge = query.get("hub.challenge") ?? "";
+        if (store.webhookSecret && verifyToken && safeEqual(store.webhookSecret, verifyToken)) {
+          res.statusCode = 200;
+          res.setHeader("Content-Type", "text/plain; charset=utf-8");
+          res.setHeader("Cache-Control", "no-store");
+          res.end(challenge);
+          console.log(`[haravan:${store.key}] xác thực webhook OK`);
+          return;
+        }
+        console.warn(`[haravan:${store.key}] xác thực webhook thất bại: verify_token không khớp secret`);
+        sendJson(res, 403, {
+          error: "Verify Token không khớp",
+          store: store.key,
+          hint: "hub.verify_token phải trùng HARAVAN_WEBHOOK_SECRET (hoặc HARAVAN_UMBO_WEBHOOK_SECRET / HARAVAN_BOI_WEBHOOK_SECRET) trong apps/web/.env.",
+        });
+        return;
+      }
       if (method !== "POST") {
         sendJson(res, 405, { error: `Phương thức ${method} bị chặn`, hint: "Webhook Haravan gửi bằng POST." });
         return;

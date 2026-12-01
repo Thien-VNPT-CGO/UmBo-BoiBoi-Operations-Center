@@ -1,5 +1,5 @@
-import { useCallback, useRef, useState } from "react";
-import { Image, Sticker, Smile, Paperclip, Plus, X } from "lucide-react";
+import { useCallback, useRef } from "react";
+import { Image, Paperclip, Smile, Sticker } from "lucide-react";
 import { cn } from "../../lib/utils";
 
 interface ChatToolbarProps {
@@ -13,6 +13,10 @@ interface ChatToolbarProps {
   onEmojiSelect: (emoji: string) => void;
 }
 
+/**
+ * Hàng công cụ đính kèm của ô soạn tin (kiểu Zalo):
+ * cảm xúc · nhãn dán · ảnh · tệp — cùng một kiểu nút tròn, màu thống nhất.
+ */
 export function ChatToolbar({
   disabled,
   onAddImage,
@@ -20,8 +24,6 @@ export function ChatToolbar({
   onOpenEmoji,
   onOpenAttachment,
   emojiPickerOpen,
-  onCloseEmoji,
-  onEmojiSelect,
 }: ChatToolbarProps) {
   const imageInputRef = useRef<HTMLInputElement>(null);
 
@@ -37,38 +39,34 @@ export function ChatToolbar({
   );
 
   return (
-    <div className="flex items-end gap-2">
-      {/* Emoji picker (plov throughout toolbar) */}
-      <div className="relative inline-block">
-        <button
-          onClick={onOpenEmoji}
-          disabled={disabled}
-          className={cn(
-            "flex items-center justify-center h-8 w-8 rounded-lg text-[0.9rem] transition-colors",
-            disabled ? "text-muted" : "text-ink hover:bg-surface-2 active:scale-95",
-          )}
-          aria-label="Chèn biểu tượng cảm xúc"
-        >
-          <Smile size={16} />
-        </button>
-      </div>
-
-      {/* Sticker nhanh (ví dụ bộ sưu tập sticker đơn giản) */}
+    <div className="zw-toolbar">
       <button
+        type="button"
+        className={cn("zw-tool-btn", emojiPickerOpen && "is-active")}
+        onClick={onOpenEmoji}
+        disabled={disabled}
+        aria-label="Chèn biểu tượng cảm xúc"
+        title="Biểu tượng cảm xúc"
+      >
+        <Smile size={18} />
+      </button>
+
+      <button
+        type="button"
+        className="zw-tool-btn"
         onClick={() => onAddSticker("sticker-like")}
         disabled={disabled}
-        className={cn(
-          "flex items-center justify-center h-8 w-8 rounded-lg text-[0.9rem] transition-colors",
-          disabled ? "text-muted" : "text-violet hover:bg-violet-soft active:scale-95",
-        )}
         aria-label="Gửi nhãn dán"
         title="Nhãn dán"
       >
-        <Sticker size={15} className="text-violet-deep" />
+        <Sticker size={18} />
       </button>
 
-      {/* Gửi ảnh từ máy */}
-      <label className="relative inline-block cursor-pointer">
+      <label
+        className={cn("zw-tool-btn", disabled && "is-disabled")}
+        title="Gửi ảnh từ máy"
+        aria-label="Gửi ảnh"
+      >
         <input
           ref={imageInputRef}
           type="file"
@@ -77,40 +75,19 @@ export function ChatToolbar({
           disabled={disabled}
           onChange={handleImageChange}
         />
-        <button
-          onClick={() => !disabled && imageInputRef.current?.click()}
-          disabled={disabled}
-          className={cn(
-            "flex items-center justify-center h-8 w-8 rounded-lg text-[0.9rem] transition-colors",
-            disabled ? "text-muted" : "text-info hover:bg-info-soft active:scale-95",
-          )}
-          aria-label="Gửi ảnh"
-          title="Hình ảnh"
-        >
-          <Image size={15} />
-        </button>
+        <Image size={18} />
       </label>
 
-      {/* Đính kèm tệp khác */}
       <button
+        type="button"
+        className="zw-tool-btn"
         onClick={onOpenAttachment}
         disabled={disabled}
-        className={cn(
-          "flex items-center justify-center h-8 w-8 rounded-lg text-[0.9rem] transition-colors",
-          disabled ? "text-muted" : "text-ink hover:bg-surface-2 active:scale-95",
-        )}
         aria-label="Đính kèm tệp"
         title="Tệp đính kèm"
       >
-        <Paperclip size={14} />
+        <Paperclip size={18} />
       </button>
-
-      {/* Nút đóng emoji picker khi đang mở */}
-      {emojiPickerOpen && (
-        <button onClick={onCloseEmoji} className="h-8 w-8 rounded-full text-danger hover:bg-danger/10">
-          <X size={14} />
-        </button>
-      )}
     </div>
   );
 }

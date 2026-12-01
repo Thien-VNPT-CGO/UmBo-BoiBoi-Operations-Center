@@ -131,6 +131,8 @@ export default function ZaloHub() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   /** Điện thoại/máy tính bảng nhỏ: hộp thư và khung chat là hai màn hình riêng như Zalo app. */
   const isMobile = useIsMobile();
+  /** Dưới 1280px chưa đủ chỗ cho cột thông tin → mở thành màn hình riêng. */
+  const isCompactLayout = useIsMobile(1279);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
@@ -373,8 +375,8 @@ export default function ZaloHub() {
 
   /** Mở khách khác trên điện thoại: đóng bảng thông tin để chat chiếm trọn màn hình. */
   useEffect(() => {
-    if (isMobile) setShowInfo(false);
-  }, [selectedId, isMobile]);
+    if (isCompactLayout) setShowInfo(false);
+  }, [selectedId, isCompactLayout]);
 
   /** Khoá cuộn trang nền khi màn hình chat đang phủ toàn bộ điện thoại. */
   useEffect(() => {
@@ -1237,54 +1239,58 @@ export default function ZaloHub() {
                         currentUserId={currentUser.id}
                       />
                     )}
-                    <button
-                      className={cn("zw-icon-btn", convSearchOpen && "is-active")}
-                      title="Tìm tin nhắn trong hội thoại"
-                      onClick={() => {
-                        setConvSearchOpen((open) => !open);
-                        setConvSearch("");
-                        setSearchHit(0);
-                      }}
-                    >
-                      <Search size={16} />
-                    </button>
-                    <button
-                      className="zw-icon-btn hidden sm:grid"
-                      title="Gọi thoại Zalo"
-                      onClick={() => addToast({
-                        title: "Gọi thoại trên Zalo",
-                        body: "Zalo không mở API gọi điện cho bên thứ ba. Hãy gọi trực tiếp trong ứng dụng Zalo trên điện thoại.",
-                        severity: "P3",
-                        route: "/zalo-hub",
-                      })}
-                    >
-                      <Phone size={16} />
-                    </button>
-                    <button
-                      className="zw-icon-btn hidden sm:grid"
-                      title="Gọi video Zalo"
-                      onClick={() => addToast({
-                        title: "Gọi video trên Zalo",
-                        body: "Tính năng gọi video cần ứng dụng Zalo chính thức, cầu nối không gọi được.",
-                        severity: "P3",
-                        route: "/zalo-hub",
-                      })}
-                    >
-                      <Video size={16} />
-                    </button>
-                    <button
-                      className={cn("zw-icon-btn", showInfo && "is-active")}
-                      title={showInfo ? "Ẩn thông tin hội thoại" : "Hiện thông tin hội thoại"}
-                      onClick={() => setShowInfo((value) => !value)}
-                    >
-                      <Info size={16} />
-                    </button>
+                    <div className="zw-head-group">
+                      <button
+                        className={cn("zw-icon-btn", convSearchOpen && "is-active")}
+                        title="Tìm tin nhắn trong hội thoại"
+                        onClick={() => {
+                          setConvSearchOpen((open) => !open);
+                          setConvSearch("");
+                          setSearchHit(0);
+                        }}
+                      >
+                        <Search size={16} />
+                      </button>
+                      <span className="zw-head-sep" aria-hidden />
+                      <button
+                        className="zw-icon-btn hidden sm:grid"
+                        title="Gọi thoại Zalo"
+                        onClick={() => addToast({
+                          title: "Gọi thoại trên Zalo",
+                          body: "Zalo không mở API gọi điện cho bên thứ ba. Hãy gọi trực tiếp trong ứng dụng Zalo trên điện thoại.",
+                          severity: "P3",
+                          route: "/zalo-hub",
+                        })}
+                      >
+                        <Phone size={16} />
+                      </button>
+                      <button
+                        className="zw-icon-btn hidden sm:grid"
+                        title="Gọi video Zalo"
+                        onClick={() => addToast({
+                          title: "Gọi video trên Zalo",
+                          body: "Tính năng gọi video cần ứng dụng Zalo chính thức, cầu nối không gọi được.",
+                          severity: "P3",
+                          route: "/zalo-hub",
+                        })}
+                      >
+                        <Video size={16} />
+                      </button>
+                      <span className="zw-head-sep hidden sm:block" aria-hidden />
+                      <button
+                        className={cn("zw-icon-btn", showInfo && "is-active")}
+                        title={showInfo ? "Ẩn thông tin hội thoại" : "Hiện thông tin hội thoại"}
+                        onClick={() => setShowInfo((value) => !value)}
+                      >
+                        <Info size={16} />
+                      </button>
+                    </div>
                   </div>
                 </div>
 
                 {convSearchOpen && (
                   <div className="zw-chat-search flex items-center">
-                    <Search size={13} className="zw-search-icon" />
+                    <Search size={14} className="zw-chat-search-icon" />
                     <input
                       autoFocus
                       placeholder="Tìm trong hội thoại…"

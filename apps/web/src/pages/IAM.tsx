@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
 import {
-  Ban, Check, CheckCircle2, Clock, Copy, KeyRound, Loader2, Lock, MailPlus, RotateCcw, Search,
+  Ban, Check, CheckCircle2, Clock, Copy, KeyRound, Loader2, Lock, MailPlus, Search,
   ShieldAlert, ShieldCheck, SlidersHorizontal, Smartphone, UserCog, UserPlus, Users, ScrollText, Info,
 } from "lucide-react";
 import { PageHeader } from "../components/layout";
@@ -10,7 +10,6 @@ import { Avatar, Card, CardHeader, EmptyState, KpiCard, Modal, StatusBadge, Tabs
 import PermissionEditor from "../components/PermissionEditor";
 import { useApp } from "../store/AppStore";
 import { useAuth } from "../store/AuthStore";
-import { clearAllAuthStorage } from "../lib/auth";
 import {
   PERMISSION_GROUPS, PERMISSION_LABELS, ROLE_DEFS, defaultGrantsForRole, roleDef,
   type RoleName,
@@ -235,22 +234,6 @@ export default function IAM() {
         actions={
           <>
             <Link to="/approvals" className="btn btn-sm"><ShieldCheck size={13} /> Hồ sơ chờ duyệt</Link>
-            {manage && (
-              <button
-                className="btn btn-sm"
-                title="Xoá tài khoản tự cấp và quyền tuỳ chỉnh, quay về tài khoản quản trị gốc"
-                onClick={() => {
-                  if (!window.confirm("Khôi phục tài khoản quản trị gốc? Tài khoản tự cấp, quyền tuỳ chỉnh và mật khẩu đã đổi sẽ bị xoá.")) return;
-                  localStorage.removeItem("umbo-users-v2");
-                  localStorage.removeItem("umbo-role-grants-v1");
-                  localStorage.removeItem("umbo-user");
-                  clearAllAuthStorage();
-                  window.location.href = "/iam";
-                }}
-              >
-                <RotateCcw size={13} /> Khôi phục gốc
-              </button>
-            )}
             <button
               className={cn("btn btn-sm btn-primary", !manage && "opacity-60")}
               onClick={() => manage ? setCreateOpen(true) : requirePermission("iam.manage", "Cấp tài khoản mới")}

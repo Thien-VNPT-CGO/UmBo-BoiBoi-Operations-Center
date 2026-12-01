@@ -297,11 +297,20 @@ function TwoFactorPane() {
     return () => { cancelled = true; };
   }, [secret, currentUser.email]);
 
-  const startEnrollment = () => {
-    setSecret(newTotpSecret());
-    setCode("");
+  const startEnrollment = async () => {
+    if (busy) return;
+    setBusy(true);
     setError(null);
-    setEnrolling(true);
+    try {
+      const next = await newTotpSecret();
+      setSecret(next);
+      setCode("");
+      setEnrolling(true);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Không tạo được mã đăng ký 2FA.");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const confirmEnrollment = async () => {
@@ -484,8 +493,8 @@ function TwoFactorPane() {
         </Notice>
       )}
 
-      <button type="button" className="btn btn-primary w-full" onClick={startEnrollment}>
-        <QrCode size={14} /> Bắt đầu thiết lập
+      <button type="button" className="btn btn-primary w-full" onClick={() => void startEnrollment()} disabled={busy}>
+        {busy ? <Loader2 size={14} className="animate-spin" /> : <QrCode size={14} />} Bắt đầu thiết lập
       </button>
     </div>
   );

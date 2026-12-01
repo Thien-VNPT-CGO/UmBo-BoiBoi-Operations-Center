@@ -749,7 +749,7 @@ export function haravanProxy(): Plugin {
         }
         console.log(`[haravan] realtime SSE tại /api/haravan/stream · webhook ${config.stores.some((store) => store.webhookSecret) || config.allowUnsignedWebhook ? "bật" : "chưa cấu hình secret"}${config.publicUrl ? ` · URL công khai ${config.publicUrl}` : " · chưa đặt HARAVAN_PUBLIC_URL"}`);
       } else {
-        console.log("[haravan] chưa có token — ứng dụng chạy bằng dữ liệu mẫu.");
+        console.log("[haravan] chưa có token — các phân hệ dùng dữ liệu Haravan sẽ chờ dữ liệu thật.");
       }
     },
     configureServer(server) {

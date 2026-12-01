@@ -1,6 +1,6 @@
 # ỤM BÒ MILK — AI Operations Center
 
-Bản dựng giao diện vận hành (frontend prototype) cho hệ thống **AI Operations Center** của hai thương hiệu **Ụm Bò Milk** và **Bối Bối**, bám sát `UMBO_MILK_SOFTWARE_MASTER_PROMPT_V3.md` (27 module M01–M27) và bổ sung các module vận hành theo `De_an_Operations_Center_UmBoMilk_BoiBoi.md` — tổng cộng **32 module (M01–M32)**.
+Hệ thống vận hành **AI Operations Center** của hai thương hiệu **Ụm Bò Milk** và **Bối Bối**, bám sát `UMBO_MILK_SOFTWARE_MASTER_PROMPT_V3.md` (27 module M01–M27) và bổ sung các module vận hành theo `De_an_Operations_Center_UmBoMilk_BoiBoi.md` — tổng cộng **32 module (M01–M32)**.
 
 - Stack: **Vite + React 18 + TypeScript + Tailwind CSS v4**
 - Chuyển động: **Framer Motion**
@@ -47,6 +47,18 @@ npm run dev
   Sau đó dán 2 URL webhook mà script in ra vào Haravan Admin → Cài đặt → Thông báo → Webhooks, và copy secret vào `HARAVAN_WEBHOOK_SECRET`.
 - Vào **M11 Trung tâm kết nối** để xem trạng thái từng cửa hàng, badge **Realtime 100%**, sự kiện gần nhất và hướng dẫn; **M02 Đơn hàng** đổi chip sang **Haravan · realtime**.
 - Chi tiết: [`docs/HARAVAN_INTEGRATION.md`](docs/HARAVAN_INTEGRATION.md).
+
+### Xác thực máy chủ (bắt buộc khi public VPS)
+
+Đăng nhập, 2FA và phiên chạy trong tiến trình Vite (`vite.auth.ts`), không lưu mật khẩu trong trình duyệt:
+
+- Kho xác thực: `apps/web/.auth/auth.json` (băm scrypt, bí mật TOTP, phiên, khóa đăng nhập) — đã gitignore, quyền `0600`.
+- Phiên: cookie `umbo_sid` `HttpOnly` + `SameSite=Lax` (Secure tự bật khi thấy HTTPS). Không có token phiên nào trong `localStorage`.
+- Lần chạy đầu: mở `/login`, nhập **mã khởi tạo** trong `apps/web/.auth/setup-token.txt` (hoặc biến `AUTH_SETUP_TOKEN`) rồi đặt mật khẩu quản trị; sau đó bắt buộc quét QR để đăng ký 2FA.
+- Quên mật khẩu: quản trị cấp **mật khẩu tạm** ở M10 → người dùng buộc đổi ở lần đăng nhập kế tiếp. Không gửi mã qua trình duyệt.
+- Đặt lại 2FA, cấp mật khẩu tạm, đồng bộ danh bạ đều kiểm tra vai trò **ở máy chủ**; phiên không hợp lệ bị từ chối.
+- Nginx chỉ cần proxy toàn bộ `/api/*` (đã có cho Haravan/Zalo) là `/api/auth/*` hoạt động. Không đặt `AUTH_STORE_DIR` trỏ vào thư mục được phục vụ tĩnh.
+- Biến môi trường: `AUTH_STORE_DIR`, `AUTH_SETUP_TOKEN`, `AUTH_COOKIE_SECURE` (xem `.env.example`).
 
 ---
 
@@ -111,7 +123,7 @@ Ngoài ra: `/` là **App Launcher** (lưới 32 module + trạng thái môi trư
 
 ## 4. Quy ước trạng thái & môi trường
 
-**Môi trường:** `MOCK` · `SANDBOX` · `LIVE` · `DEGRADED` · `DISCONNECTED` · `UNVERIFIED` — luôn hiển thị cạnh tên module, không tuyên bố production khi chưa xác minh.
+**Môi trường:** `LIVE` · `DEGRADED` · `DISCONNECTED` · `UNVERIFIED` — luôn hiển thị cạnh tên module, không tuyên bố production khi chưa xác minh.
 
 **Ba trục trạng thái đơn hàng** (không gộp): `status` (xử lý) · `payment` (thanh toán) · `shipping` (giao vận).
 
@@ -181,7 +193,7 @@ Không còn thư mục dữ liệu mẫu: mọi màn hình chỉ đọc từ b�
 - Không hiển thị GPS hoặc dữ liệu không có nguồn; thiếu dữ liệu hiển thị "không có dữ liệu" hoặc trạng thái khóa.
 - Không tự thực thi hành động tài chính/tồn kho; các hành động nhạy cảm đi qua M13.
 - PII (SĐT, địa chỉ) được che ở nơi không cần thiết.
-- Dữ liệu Haravan nằm trong bộ nhớ phiên và được nạp lại khi mở ứng dụng; tài khoản cấu hình lưu cục bộ (`umbo-users-v2`).
+- Dữ liệu Haravan nằm trong bộ nhớ phiên và được nạp lại khi mở ứng dụng. Danh bạ tài khoản (tên, email, vai trò, quyền) lưu trên máy chủ; mật khẩu băm scrypt, bí mật TOTP và phiên nằm trong `apps/web/.auth/` (gitignore). Trình duyệt chỉ giữ cookie phiên `HttpOnly`.
 
 ---
 
@@ -205,6 +217,7 @@ Không còn thư mục dữ liệu mẫu: mọi màn hình chỉ đọc từ b�
 - [`docs/DE_AN_MAPPING.md`](docs/DE_AN_MAPPING.md) — ánh xạ 12 phân hệ của đề án Operations Center tới module, dữ liệu và kiểm soát rủi ro.
 - [`docs/UPGRADE_AUTOPILOT_90.md`](docs/UPGRADE_AUTOPILOT_90.md) — đề xuất nâng cấp Autopilot 90: AI tự động hóa 90%, con người chỉ duyệt, tự chạy tiếp sau duyệt, M30 Control Tower và lộ trình triển khai.
 - [`docs/HARAVAN_INTEGRATION.md`](docs/HARAVAN_INTEGRATION.md) — kết nối Haravan chỉ đọc: bảo mật token, cấu hình, ánh xạ dữ liệu, xử lý sự cố và giới hạn.
+- [`docs/AUTH_SERVER.md`](docs/AUTH_SERVER.md) — xác thực máy chủ: kho scrypt/TOTP, cookie HttpOnly, khởi tạo lần đầu, cấp lại mật khẩu/2FA, API nội bộ và xử lý sự cố.
 - [`docs/MAINTENANCE_WINDOWS.md`](docs/MAINTENANCE_WINDOWS.md) — cửa sổ cập nhật/bảo trì theo chức năng: phạm vi, vòng đời, quyền, giao diện người dùng và cách kiểm thử.
 - [`docs/STOCK_TRANSFER.md`](docs/STOCK_TRANSFER.md) — M30: đọc bảng đặt hàng, ánh xạ, kiểm tra, tạo phiếu nháp; cấu hình và kiểm thử.
 - [`docs/ZALO_QR_TRANSFER.md`](docs/ZALO_QR_TRANSFER.md) — M31: quét QR nhóm Zalo, webhook chính thức, chính sách tự động và ranh giới an toàn.

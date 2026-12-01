@@ -3,18 +3,12 @@ import { useApp } from "./AppStore";
 import { roleDef } from "../lib/rbac";
 import type { User } from "../lib/types";
 import {
-  MAX_LOGIN_ATTEMPTS, LOCK_MINUTES, OTP_MAX_ATTEMPTS, OTP_TTL_MS,
-  bootstrapAdmin, clearStoredSession, createCredential, generateTemporaryPassword,
-  loadAuthDb, loadSession, loadTotp, normalizeEmail, passwordValid, purgeLegacyAuthStorage, readLastEmail,
-  saveAuthDb, saveTotp, sessionTtl, verifyCredential, writeLastEmail,
-  writeSession,
-  type AuthSession,
-  type TotpRecord,
+  DEFAULT_ADMIN_EMAIL, normalizeEmail, passwordValid, purgeLegacyAuthStorage, readLastEmail, writeLastEmail,
 } from "../lib/auth";
 import {
-  TOTP_DIGITS, TOTP_PERIOD, findBackupCode, generateBackupCodes, generateTotpSecret,
-  hashBackupCode, normalizeBackupCode, verifyTotp,
-} from "../lib/totp";
+  AuthApiError, authApi,
+  type ApiPendingMfa, type ApiSession, type ApiTotpStatus,
+} from "../lib/authApi";
 
 export interface SignInResult {
   ok: boolean;
@@ -31,14 +25,18 @@ export interface TotpStatus {
 }
 
 interface PendingMfa {
+  id: string;
   userId: string;
   /** `totp` = đã đăng ký ứng dụng xác thực; `enroll` = bắt buộc đăng ký ở lần đăng nhập đầu. */
   mode: "totp" | "enroll";
-  /** Bí mật và mã dự phòng chỉ giữ trong bộ nhớ cho tới khi xác nhận mã. */
   secret?: string;
   backupCodes?: string[];
-  remember: boolean;
   expiresAt: number;
+}
+
+interface Directory {
+  credentials: Record<string, true>;
+  totp: Record<string, ApiTotpStatus>;
 }
 
 interface AuthContextValue {
@@ -46,13 +44,15 @@ interface AuthContextValue {
   /** Chưa có mật khẩu quản trị gốc: mở màn hình thiết lập lần đầu. */
   needsSetup: boolean;
   bootstrapEmail: string;
-  session: AuthSession | null;
+  /** Lý do dịch vụ xác thực không dùng được (máy chủ tắt, sai cấu hình…). */
+  unavailable: string | null;
+  session: ApiSession | null;
   pendingMfa: PendingMfa | null;
   mfaAttempts: number;
   lastEmail: string;
-  /** Tăng sau mỗi thay đổi kho xác thực để UI đọc lại trạng thái 2FA. */
+  /** Tăng sau mỗi thay đổi danh bạ/2FA để UI đọc lại trạng thái. */
   version: number;
-  completeSetup: (password: string) => Promise<{ ok: boolean; error?: string }>;
+  completeSetup: (password: string, token: string) => Promise<{ ok: boolean; error?: string }>;
   signIn: (email: string, password: string, remember: boolean) => Promise<SignInResult>;
   verifyMfa: (code: string) => Promise<{ ok: boolean; error?: string }>;
   cancelMfa: () => void;
@@ -60,228 +60,171 @@ interface AuthContextValue {
   changeOwnPassword: (currentPassword: string, newPassword: string) => Promise<{ ok: boolean; error?: string }>;
   issueTemporaryPassword: (userId: string) => Promise<{ ok: boolean; password?: string; error?: string }>;
   hasCredential: (userId: string) => boolean;
-  /** Trạng thái 2FA của một tài khoản. */
+  /** Trạng thái 2FA của một tài khoản (đọc từ danh bạ máy chủ). */
   totpStatus: (userId: string) => TotpStatus;
-  /** Bí mật mới cho bước đăng ký (chưa lưu cho tới khi xác nhận mã). */
-  newTotpSecret: () => string;
+  /** Bí mật mới cho bước đăng ký; máy chủ giữ bản tạm tới khi xác nhận mã. */
+  newTotpSecret: () => Promise<string>;
   enableTotp: (secret: string, code: string) => Promise<{ ok: boolean; error?: string; backupCodes?: string[] }>;
   disableTotp: (password: string, code: string) => Promise<{ ok: boolean; error?: string }>;
   regenerateBackupCodes: (password: string, code: string) => Promise<{ ok: boolean; error?: string; backupCodes?: string[] }>;
   adminResetTotp: (userId: string) => Promise<{ ok: boolean; error?: string }>;
+  /** Tải lại danh bạ tài khoản + trạng thái 2FA từ máy chủ. */
+  refreshDirectory: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-/**
- * Chấp nhận mã TOTP hiện tại hoặc một mã dự phòng chưa dùng.
- * Hàm cập nhật `record` tại chỗ (đánh dấu mã đã dùng, chặn phát lại) và trả về
- * kết quả; nơi gọi chịu trách nhiệm lưu lại bản ghi.
- */
-async function verifyTotpOrBackup(record: TotpRecord, code: string): Promise<boolean> {
-  const digits = code.replace(/\D/g, "");
-  if (normalizeBackupCode(code).length === 8 && !/^\d{8}$/.test(digits)) {
-    const index = await findBackupCode(code, record.backup.map((entry) => entry.hash));
-    if (index < 0 || record.backup[index].usedAt) return false;
-    record.backup[index] = { ...record.backup[index], usedAt: Date.now() };
-    return true;
-  }
-  if (digits.length !== (record.digits || TOTP_DIGITS)) return false;
-  const result = await verifyTotp(record.secret, digits, {
-    digits: record.digits || TOTP_DIGITS,
-    period: record.period || TOTP_PERIOD,
-    notBefore: record.lastStep,
-  });
-  if (!result.ok) return false;
-  record.lastStep = result.step;
-  return true;
+function errorMessage(error: unknown): string {
+  return error instanceof Error && error.message ? error.message : "Thao tác không thành công. Thử lại sau.";
+}
+
+function toPending(pending: ApiPendingMfa): PendingMfa {
+  return {
+    id: pending.id,
+    userId: pending.userId,
+    mode: pending.mode,
+    secret: pending.secret,
+    backupCodes: pending.backupCodes,
+    expiresAt: pending.expiresAt,
+  };
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const { state, dispatch, can } = useApp();
+  const { state, dispatch } = useApp();
   const [ready, setReady] = useState(false);
-  const [session, setSession] = useState<AuthSession | null>(null);
+  const [session, setSession] = useState<ApiSession | null>(null);
   const [pendingMfa, setPendingMfa] = useState<PendingMfa | null>(null);
   const [mfaAttempts, setMfaAttempts] = useState(0);
   const [lastEmail, setLastEmail] = useState(() => readLastEmail());
   const [needsSetup, setNeedsSetup] = useState(false);
+  const [bootstrapEmail, setBootstrapEmail] = useState(DEFAULT_ADMIN_EMAIL);
+  const [unavailable, setUnavailable] = useState<string | null>(null);
+  const [directory, setDirectory] = useState<Directory>({ credentials: {}, totp: {} });
   const [version, bumpVersion] = useState(0);
   const bump = useCallback(() => bumpVersion((value) => value + 1), []);
   const booted = useRef(false);
+  const hydrated = useRef(false);
+  const lastSynced = useRef("");
 
   const usersRef = useRef(state.users);
   usersRef.current = state.users;
+  const sessionRef = useRef<ApiSession | null>(null);
+  sessionRef.current = session;
 
   const userById = useCallback((id: string): User | undefined => usersRef.current.find((user) => user.id === id), []);
 
-  const bootstrapEmail = bootstrapAdmin(usersRef.current)?.email ?? "";
+  const refreshDirectory = useCallback(async (): Promise<void> => {
+    try {
+      const data = await authApi.users();
+      const users = data.users.length > 0 ? data.users : usersRef.current;
+      lastSynced.current = JSON.stringify(users);
+      hydrated.current = true;
+      setDirectory({ credentials: data.credentials ?? {}, totp: data.totp ?? {} });
+      dispatch({
+        type: "HYDRATE_USERS",
+        users,
+        currentUserId: sessionRef.current?.userId,
+      });
+      bump();
+    } catch (error) {
+      if (error instanceof AuthApiError && error.status === 401) {
+        setSession(null);
+        sessionRef.current = null;
+      }
+      throw error;
+    }
+  }, [bump, dispatch]);
 
-  /* Khởi động: mở màn hình thiết lập nếu chưa có mật khẩu quản trị gốc. */
+  /* Khởi động: hỏi máy chủ xem đã thiết lập chưa và phiên cookie còn hạn không. */
   useEffect(() => {
     if (booted.current) return;
     booted.current = true;
     void (async () => {
       purgeLegacyAuthStorage();
-      const admin = bootstrapAdmin(usersRef.current);
-      const credential = admin ? loadAuthDb().credentials[admin.id] : undefined;
-      setNeedsSetup(!credential);
-
-      const stored = loadSession();
-      if (stored) {
-        const user = userById(stored.userId);
-        const storedCredential = loadAuthDb().credentials[stored.userId];
-        if (user && user.status === "ACTIVE" && storedCredential) {
-          const next: AuthSession = {
-            ...stored,
-            email: user.email,
-            name: user.name,
-            mustChange: storedCredential.mustChange,
-          };
-          writeSession(next);
-          setSession(next);
-          dispatch({ type: "SESSION_RESTORE", id: user.id });
-        } else {
-          clearStoredSession();
+      try {
+        const boot = await authApi.session();
+        setNeedsSetup(boot.setupRequired);
+        setBootstrapEmail(boot.bootstrapEmail || DEFAULT_ADMIN_EMAIL);
+        if (boot.session) {
+          sessionRef.current = boot.session;
+          setSession(boot.session);
+          // Quản trị đăng nhập: đẩy danh bạ đang có trên máy này lên máy chủ trước
+          // (upsert) để không mất tài khoản tạo từ bản cũ, rồi mới tải danh bạ chuẩn.
+          if (boot.session.role === "Quản trị hệ thống") {
+            try {
+              await authApi.syncUsers(usersRef.current);
+            } catch {
+              /* danh bạ trên máy chủ vẫn dùng được */
+            }
+          }
+          await refreshDirectory();
         }
+        setUnavailable(null);
+      } catch (error) {
+        setUnavailable(errorMessage(error));
+      } finally {
+        setReady(true);
       }
-      setReady(true);
     })();
-  }, [dispatch, userById]);
+  }, [refreshDirectory]);
 
-  const completeSetup = useCallback(async (password: string): Promise<{ ok: boolean; error?: string }> => {
-    const admin = bootstrapAdmin(usersRef.current);
-    if (!admin) return { ok: false, error: "Không tìm thấy tài khoản quản trị gốc để thiết lập." };
-    const db = loadAuthDb();
-    if (db.credentials[admin.id]) {
-      setNeedsSetup(false);
-      return { ok: false, error: "Tài khoản quản trị đã được thiết lập. Hãy đăng nhập." };
-    }
-    if (!passwordValid(password)) {
-      return { ok: false, error: "Mật khẩu chưa đáp ứng đủ yêu cầu bảo mật." };
-    }
-    db.credentials[admin.id] = await createCredential(admin.id, admin.email, password, false);
-    db.locks[admin.id] = { attempts: 0, lockedUntil: 0, lastAt: Date.now() };
-    saveAuthDb(db);
-    bump();
-    setNeedsSetup(false);
-    writeLastEmail(admin.email);
-    setLastEmail(admin.email);
-    return { ok: true };
-  }, [bump]);
-
-  const commitSession = useCallback((user: User, remember: boolean, mustChange: boolean) => {
-    const now = Date.now();
-    const next: AuthSession = {
-      userId: user.id,
-      email: user.email,
-      name: user.name,
-      issuedAt: now,
-      expiresAt: now + sessionTtl(remember),
-      remember,
-      mustChange,
-      mfaVerified: true,
-    };
-    writeSession(next);
+  const applySession = useCallback((next: ApiSession) => {
+    sessionRef.current = next;
     setSession(next);
     setPendingMfa(null);
     setMfaAttempts(0);
-    dispatch({ type: "SESSION_LOGIN", id: user.id });
+    dispatch({ type: "SESSION_LOGIN", id: next.userId });
   }, [dispatch]);
+
+  const completeSetup = useCallback(async (password: string, token: string): Promise<{ ok: boolean; error?: string }> => {
+    if (!passwordValid(password)) {
+      return { ok: false, error: "Mật khẩu chưa đáp ứng đủ yêu cầu bảo mật." };
+    }
+    if (!token.trim()) {
+      return { ok: false, error: "Nhập mã khởi tạo lấy từ máy chủ." };
+    }
+    try {
+      const result = await authApi.setup(password, token.trim());
+      setPendingMfa(toPending(result.pending));
+      setMfaAttempts(0);
+      setNeedsSetup(false);
+      setUnavailable(null);
+      const email = bootstrapEmail || DEFAULT_ADMIN_EMAIL;
+      writeLastEmail(email);
+      setLastEmail(email);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  }, [bootstrapEmail]);
 
   const signIn = useCallback(async (email: string, password: string, remember: boolean): Promise<SignInResult> => {
     const normalized = normalizeEmail(email);
     if (!normalized || !password) {
       return { ok: false, error: "Nhập email và mật khẩu để tiếp tục." };
     }
-    const user = usersRef.current.find((item) => item.email.toLowerCase() === normalized);
-    if (!user) {
-      return { ok: false, error: "Email hoặc mật khẩu không đúng." };
-    }
-
-    const db = loadAuthDb();
-    const lock = db.locks[user.id];
-    if (lock && lock.lockedUntil > Date.now()) {
-      return {
-        ok: false,
-        error: `Tài khoản tạm khóa do nhập sai quá ${MAX_LOGIN_ATTEMPTS} lần. Thử lại sau ít phút.`,
-        lockedUntil: lock.lockedUntil,
-      };
-    }
-
-    if (user.status === "INVITED") {
-      return { ok: false, error: "Tài khoản chưa được kích hoạt. Liên hệ quản trị để cấp mật khẩu tạm và kích hoạt." };
-    }
-    if (user.status === "SUSPENDED") {
-      return { ok: false, error: "Tài khoản đang bị tạm khóa. Liên hệ quản trị hệ thống để mở lại." };
-    }
-    if (user.status !== "ACTIVE") {
-      return { ok: false, error: "Tài khoản không ở trạng thái hoạt động." };
-    }
-    if (roleDef(user.role).sensitive && !user.mfa) {
-      return { ok: false, error: "Vai trò nhạy cảm bắt buộc bật MFA trước khi đăng nhập. Liên hệ quản trị hệ thống." };
-    }
-
-    const credential = db.credentials[user.id];
-    if (!credential) {
-      return {
-        ok: false,
-        error: "Tài khoản chưa thiết lập mật khẩu. Dùng “Quên mật khẩu?” hoặc nhờ quản trị cấp mật khẩu tạm.",
-      };
-    }
-
-    const valid = await verifyCredential(credential, password);
-    if (!valid) {
-      const attempts = (lock?.attempts ?? 0) + 1;
-      const shouldLock = attempts >= MAX_LOGIN_ATTEMPTS;
-      const lockedUntil = shouldLock ? Date.now() + LOCK_MINUTES * 60 * 1000 : 0;
-      db.locks[user.id] = {
-        attempts: shouldLock ? 0 : attempts,
-        lockedUntil,
-        lastAt: Date.now(),
-      };
-      saveAuthDb(db);
-      bump();
-      if (shouldLock) {
-        return {
-          ok: false,
-          error: `Đã nhập sai ${MAX_LOGIN_ATTEMPTS} lần. Tài khoản tạm khóa ${LOCK_MINUTES} phút để bảo vệ phiên.`,
-          lockedUntil,
-        };
+    try {
+      const result = await authApi.login(normalized, password, remember);
+      setUnavailable(null);
+      writeLastEmail(normalized);
+      setLastEmail(normalized);
+      if (result.stage === "mfa") {
+        setPendingMfa(toPending(result.pending));
+        setMfaAttempts(0);
+        return { ok: true, stage: "mfa" };
       }
-      return { ok: false, error: `Email hoặc mật khẩu không đúng. Còn ${MAX_LOGIN_ATTEMPTS - attempts} lần thử.` };
+      applySession(result.session);
+      try {
+        await refreshDirectory();
+      } catch {
+        /* phiên vẫn hợp lệ; danh bạ tải lại khi mở M10 */
+      }
+      return { ok: true, stage: "session" };
+    } catch (error) {
+      const lockedUntil = error instanceof AuthApiError ? error.lockedUntil : undefined;
+      return { ok: false, error: errorMessage(error), lockedUntil };
     }
-
-    db.locks[user.id] = { attempts: 0, lockedUntil: 0, lastAt: Date.now() };
-    saveAuthDb(db);
-    bump();
-    writeLastEmail(user.email);
-    setLastEmail(user.email);
-
-    const record = loadTotp(user.id);
-    if (user.mfa || record) {
-      setPendingMfa(
-        record
-          ? {
-              userId: user.id,
-              mode: "totp",
-              remember,
-              expiresAt: Date.now() + OTP_TTL_MS,
-            }
-          : {
-              userId: user.id,
-              mode: "enroll",
-              secret: generateTotpSecret(),
-              backupCodes: generateBackupCodes(8),
-              remember,
-              expiresAt: Date.now() + OTP_TTL_MS,
-            },
-      );
-      setMfaAttempts(0);
-      return { ok: true, stage: "mfa" };
-    }
-
-    commitSession(user, remember, credential.mustChange);
-    return { ok: true, stage: "session" };
-  }, [bump, commitSession]);
+  }, [applySession, refreshDirectory]);
 
   const verifyMfa = useCallback(async (code: string): Promise<{ ok: boolean; error?: string }> => {
     if (!pendingMfa) return { ok: false, error: "Phiên xác thực đã hết hạn. Đăng nhập lại." };
@@ -290,90 +233,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setMfaAttempts(0);
       return { ok: false, error: "Mã xác thực đã hết hiệu lực. Đăng nhập lại để nhận mã mới." };
     }
-
-    const user = userById(pendingMfa.userId);
-    if (!user) {
-      setPendingMfa(null);
-      return { ok: false, error: "Tài khoản không còn tồn tại." };
-    }
-
-    const fail = (message: string) => {
-      const attempts = mfaAttempts + 1;
-      setMfaAttempts(attempts);
-      if (attempts >= OTP_MAX_ATTEMPTS) {
+    try {
+      const result = await authApi.mfa(pendingMfa.id, code);
+      applySession(result.session);
+      try {
+        await refreshDirectory();
+      } catch {
+        /* bỏ qua */
+      }
+      return { ok: true };
+    } catch (error) {
+      if (error instanceof AuthApiError && (error.status === 429 || error.status === 410)) {
         setPendingMfa(null);
         setMfaAttempts(0);
-        return { ok: false, error: "Sai mã quá số lần cho phép. Đăng nhập lại để bắt đầu phiên mới." };
-      }
-      return { ok: false, error: `${message} Còn ${OTP_MAX_ATTEMPTS - attempts} lần thử.` };
-    };
-
-    if (pendingMfa.mode === "enroll") {
-      const secret = pendingMfa.secret;
-      if (!secret) {
-        setPendingMfa(null);
-        setMfaAttempts(0);
-        return { ok: false, error: "Thiết lập 2FA đã hết hiệu lực. Đăng nhập lại để tạo khóa mới." };
-      }
-      const digits = code.replace(/\D/g, "");
-      if (digits.length !== TOTP_DIGITS) {
-        return { ok: false, error: `Nhập đủ ${TOTP_DIGITS} chữ số từ ứng dụng xác thực.` };
-      }
-      const result = await verifyTotp(secret, digits, { digits: TOTP_DIGITS, period: TOTP_PERIOD });
-      if (!result.ok) return fail("Mã xác thực không đúng. Kiểm tra đồng hồ thiết bị rồi thử lại.");
-      const backupCodes = pendingMfa.backupCodes ?? [];
-      const backup = await Promise.all(backupCodes.map(async (item) => ({ hash: await hashBackupCode(item) })));
-      saveTotp(user.id, {
-        secret,
-        digits: TOTP_DIGITS,
-        period: TOTP_PERIOD,
-        enabledAt: Date.now(),
-        lastStep: result.step,
-        backup,
-      });
-      dispatch({ type: "SET_USER_MFA", id: user.id, mfa: true, reason: "enable" });
-      bump();
-    } else {
-      const record = loadTotp(user.id);
-      if (!record) {
-        setPendingMfa(null);
-        setMfaAttempts(0);
-        return { ok: false, error: "Thiết bị 2FA đã bị gỡ. Đăng nhập lại để tiếp tục." };
-      }
-      const digits = code.replace(/\D/g, "");
-      const isBackup = normalizeBackupCode(code).length === 8;
-      if (!isBackup && digits.length !== TOTP_DIGITS) {
-        return { ok: false, error: `Nhập đủ ${TOTP_DIGITS} chữ số của mã xác thực hoặc mã dự phòng.` };
-      }
-      if (isBackup) {
-        const index = await findBackupCode(code, record.backup.map((entry) => entry.hash));
-        if (index < 0 || record.backup[index].usedAt) return fail("Mã dự phòng không hợp lệ hoặc đã dùng.");
-        record.backup[index] = { ...record.backup[index], usedAt: Date.now() };
-        saveTotp(user.id, record);
-        bump();
       } else {
-        const result = await verifyTotp(record.secret, digits, {
-          digits: record.digits || TOTP_DIGITS,
-          period: record.period || TOTP_PERIOD,
-          notBefore: record.lastStep,
-        });
-        if (!result.ok) {
-          const replay = await verifyTotp(record.secret, digits, {
-            digits: record.digits || TOTP_DIGITS,
-            period: record.period || TOTP_PERIOD,
-          });
-          return fail(replay.ok ? "Mã này vừa được dùng. Chờ mã tiếp theo." : "Mã xác thực không đúng.");
-        }
-        record.lastStep = result.step;
-        saveTotp(user.id, record);
-        bump();
+        setMfaAttempts((value) => value + 1);
       }
+      return { ok: false, error: errorMessage(error) };
     }
-
-    const credential = loadAuthDb().credentials[user.id];
-    commitSession(user, pendingMfa.remember, credential?.mustChange ?? false);
-    return { ok: true };
-  }, [bump, commitSession, dispatch, mfaAttempts, pendingMfa, userById]);
+  }, [applySession, pendingMfa, refreshDirectory]);
 
   const cancelMfa = useCallback(() => {
     setPendingMfa(null);
@@ -381,11 +259,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signOut = useCallback(() => {
-    clearStoredSession();
+    void authApi.logout().catch(() => undefined);
+    sessionRef.current = null;
     setSession(null);
     setPendingMfa(null);
     setMfaAttempts(0);
-  }, []);
+    setDirectory({ credentials: {}, totp: {} });
+    hydrated.current = false;
+    lastSynced.current = "";
+    dispatch({ type: "SESSION_LOGOUT", actor: userById(session?.userId ?? "")?.name ?? "Người dùng" });
+  }, [dispatch, session?.userId, userById]);
 
   const changeOwnPassword = useCallback(async (currentPassword: string, newPassword: string): Promise<{ ok: boolean; error?: string }> => {
     if (!session) return { ok: false, error: "Phiên đăng nhập không hợp lệ." };
@@ -395,141 +278,156 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (currentPassword === newPassword) {
       return { ok: false, error: "Mật khẩu mới phải khác mật khẩu hiện tại." };
     }
-    const db = loadAuthDb();
-    const credential = db.credentials[session.userId];
-    const user = userById(session.userId);
-    if (!user) return { ok: false, error: "Tài khoản không còn tồn tại." };
-    if (credential) {
-      const valid = await verifyCredential(credential, currentPassword);
-      if (!valid) return { ok: false, error: "Mật khẩu hiện tại không đúng." };
+    try {
+      const result = await authApi.changePassword(currentPassword, newPassword);
+      if (result.session) {
+        sessionRef.current = result.session;
+        setSession(result.session);
+      } else {
+        const next = { ...session, mustChange: false };
+        sessionRef.current = next;
+        setSession(next);
+      }
+      return { ok: true };
+    } catch (error) {
+      if (error instanceof AuthApiError && error.status === 401) {
+        return { ok: false, error: errorMessage(error) };
+      }
+      return { ok: false, error: errorMessage(error) };
     }
-    db.credentials[user.id] = await createCredential(user.id, user.email, newPassword, false);
-    db.locks[user.id] = { attempts: 0, lockedUntil: 0, lastAt: Date.now() };
-    saveAuthDb(db);
-    bump();
-    const next: AuthSession = { ...session, mustChange: false };
-    writeSession(next);
-    setSession(next);
-    return { ok: true };
-  }, [bump, session, userById]);
+  }, [session]);
 
   const issueTemporaryPassword = useCallback(async (userId: string): Promise<{ ok: boolean; password?: string; error?: string }> => {
-    const user = userById(userId);
-    if (!user) return { ok: false, error: "Tài khoản không tồn tại." };
-    const password = generateTemporaryPassword();
-    const db = loadAuthDb();
-    db.credentials[userId] = await createCredential(userId, user.email, password, true);
-    db.locks[userId] = { attempts: 0, lockedUntil: 0, lastAt: Date.now() };
-    saveAuthDb(db);
-    bump();
-    return { ok: true, password };
-  }, [bump, userById]);
+    try {
+      // Bảo đảm máy chủ đã biết tài khoản vừa tạo trước khi cấp mật khẩu tạm.
+      try {
+        await authApi.syncUsers(usersRef.current);
+      } catch {
+        /* vẫn thử cấp mật khẩu; lỗi thật sẽ trả về bên dưới */
+      }
+      const result = await authApi.temporaryPassword(userId);
+      try {
+        await refreshDirectory();
+      } catch {
+        /* bỏ qua */
+      }
+      return { ok: true, password: result.password };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  }, [refreshDirectory]);
 
-  const hasCredential = useCallback((userId: string): boolean => !!loadAuthDb().credentials[userId], []);
+  const hasCredential = useCallback((userId: string): boolean => directory.credentials[userId] === true, [directory]);
 
   /* ---------------- Xác thực hai lớp theo tài khoản ---------------- */
 
   const totpStatus = useCallback((userId: string): TotpStatus => {
-    const record = loadTotp(userId);
-    if (!record) return { enrolled: false, backupRemaining: 0, backupTotal: 0 };
+    const status = directory.totp[userId];
+    if (!status || !status.enrolled) return { enrolled: false, backupRemaining: 0, backupTotal: 0 };
     return {
       enrolled: true,
-      enabledAt: record.enabledAt,
-      backupRemaining: record.backup.filter((entry) => !entry.usedAt).length,
-      backupTotal: record.backup.length,
+      enabledAt: status.enabledAt,
+      backupRemaining: status.backupRemaining,
+      backupTotal: status.backupTotal,
     };
-    // `version` đổi sau mỗi lần ghi kho xác thực → hàm được tạo lại và UI đọc mới.
-  }, [version]);
+    // `version` đổi sau mỗi lần tải lại danh bạ → UI đọc trạng thái mới.
+  }, [directory, version]);
 
-  const newTotpSecret = useCallback((): string => generateTotpSecret(), []);
-
-  const checkOwnPassword = useCallback(async (userId: string, password: string): Promise<boolean> => {
-    const credential = loadAuthDb().credentials[userId];
-    if (!credential) return false;
-    return verifyCredential(credential, password);
+  const newTotpSecret = useCallback(async (): Promise<string> => {
+    const result = await authApi.totpBegin();
+    return result.secret;
   }, []);
 
   const enableTotp = useCallback(async (secret: string, code: string): Promise<{ ok: boolean; error?: string; backupCodes?: string[] }> => {
-    if (!session) return { ok: false, error: "Phiên đăng nhập không hợp lệ." };
-    const user = userById(session.userId);
-    if (!user) return { ok: false, error: "Tài khoản không còn tồn tại." };
-    if (loadTotp(user.id)) return { ok: false, error: "Tài khoản đã bật xác thực hai lớp." };
-    const result = await verifyTotp(secret, code);
-    if (!result.ok) {
-      return { ok: false, error: "Mã xác thực không đúng. Kiểm tra đồng hồ thiết bị rồi thử lại." };
+    try {
+      const result = await authApi.totpEnable(secret, code);
+      const user = userById(sessionRef.current?.userId ?? "");
+      if (user) dispatch({ type: "SET_USER_MFA", id: user.id, mfa: true, reason: "enable" });
+      try {
+        await refreshDirectory();
+      } catch {
+        /* bỏ qua */
+      }
+      return { ok: true, backupCodes: result.backupCodes };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
     }
-    const backupCodes = generateBackupCodes(8);
-    const backup = await Promise.all(backupCodes.map(async (item) => ({ hash: await hashBackupCode(item) })));
-    saveTotp(user.id, {
-      secret,
-      digits: TOTP_DIGITS,
-      period: TOTP_PERIOD,
-      enabledAt: Date.now(),
-      lastStep: 0,
-      backup,
-    });
-    dispatch({ type: "SET_USER_MFA", id: user.id, mfa: true, reason: "enable" });
-    bump();
-    return { ok: true, backupCodes };
-  }, [bump, dispatch, session, userById]);
+  }, [dispatch, refreshDirectory, userById]);
 
   const disableTotp = useCallback(async (password: string, code: string): Promise<{ ok: boolean; error?: string }> => {
-    if (!session) return { ok: false, error: "Phiên đăng nhập không hợp lệ." };
-    const user = userById(session.userId);
+    const user = userById(sessionRef.current?.userId ?? "");
     if (!user) return { ok: false, error: "Tài khoản không còn tồn tại." };
     if (roleDef(user.role).sensitive) {
       return { ok: false, error: `Vai trò “${user.role}” là nhạy cảm nên bắt buộc giữ xác thực hai lớp.` };
     }
-    const record = loadTotp(user.id);
-    if (!record) return { ok: false, error: "Tài khoản chưa bật xác thực hai lớp." };
-    if (!password) return { ok: false, error: "Nhập mật khẩu hiện tại để xác nhận." };
-    if (!(await checkOwnPassword(user.id, password))) {
-      return { ok: false, error: "Mật khẩu hiện tại không đúng." };
+    try {
+      await authApi.totpDisable(password, code);
+      dispatch({ type: "SET_USER_MFA", id: user.id, mfa: false, reason: "disable" });
+      try {
+        await refreshDirectory();
+      } catch {
+        /* bỏ qua */
+      }
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
     }
-    const verified = await verifyTotpOrBackup(record, code);
-    if (!verified) return { ok: false, error: "Mã xác thực hoặc mã dự phòng không đúng." };
-    saveTotp(user.id, null);
-    dispatch({ type: "SET_USER_MFA", id: user.id, mfa: false, reason: "disable" });
-    bump();
-    return { ok: true };
-  }, [bump, checkOwnPassword, dispatch, session, userById]);
+  }, [dispatch, refreshDirectory, userById]);
 
   const regenerateBackupCodes = useCallback(async (password: string, code: string): Promise<{ ok: boolean; error?: string; backupCodes?: string[] }> => {
-    if (!session) return { ok: false, error: "Phiên đăng nhập không hợp lệ." };
-    const user = userById(session.userId);
-    if (!user) return { ok: false, error: "Tài khoản không còn tồn tại." };
-    const record = loadTotp(user.id);
-    if (!record) return { ok: false, error: "Tài khoản chưa bật xác thực hai lớp." };
-    if (!(await checkOwnPassword(user.id, password))) {
-      return { ok: false, error: "Mật khẩu hiện tại không đúng." };
+    try {
+      const result = await authApi.totpRegenerate(password, code);
+      try {
+        await refreshDirectory();
+      } catch {
+        /* bỏ qua */
+      }
+      return { ok: true, backupCodes: result.backupCodes };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
     }
-    if (!(await verifyTotpOrBackup(record, code))) {
-      return { ok: false, error: "Mã xác thực hoặc mã dự phòng không đúng." };
-    }
-    const backupCodes = generateBackupCodes(8);
-    const backup = await Promise.all(backupCodes.map(async (item) => ({ hash: await hashBackupCode(item) })));
-    saveTotp(user.id, { ...record, backup });
-    bump();
-    return { ok: true, backupCodes };
-  }, [bump, checkOwnPassword, session, userById]);
+  }, [refreshDirectory]);
 
   const adminResetTotp = useCallback(async (userId: string): Promise<{ ok: boolean; error?: string }> => {
-    if (!can("iam.manage")) {
-      return { ok: false, error: "Cần quyền “Cấp và thu hồi tài khoản” để đặt lại 2FA." };
-    }
     const user = userById(userId);
     if (!user) return { ok: false, error: "Tài khoản không tồn tại." };
-    if (!loadTotp(userId)) return { ok: false, error: "Tài khoản chưa đăng ký xác thực hai lớp." };
-    saveTotp(userId, null);
-    dispatch({ type: "SET_USER_MFA", id: userId, mfa: user.mfa, reason: "reset" });
-    bump();
-    return { ok: true };
-  }, [bump, can, dispatch, userById]);
+    try {
+      try {
+        await authApi.syncUsers(usersRef.current);
+      } catch {
+        /* bỏ qua */
+      }
+      await authApi.totpReset(userId);
+      dispatch({ type: "SET_USER_MFA", id: userId, mfa: user.mfa, reason: "reset" });
+      try {
+        await refreshDirectory();
+      } catch {
+        /* bỏ qua */
+      }
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) };
+    }
+  }, [dispatch, refreshDirectory, userById]);
+
+  /* Đồng bộ danh bạ: quản trị sửa tài khoản ở M10 → đẩy lên máy chủ (upsert). */
+  useEffect(() => {
+    if (!hydrated.current || !session) return;
+    if (session.role !== "Quản trị hệ thống") return;
+    const payload = JSON.stringify(state.users);
+    if (payload === lastSynced.current) return;
+    const timer = window.setTimeout(() => {
+      lastSynced.current = payload;
+      void authApi.syncUsers(state.users).then(() => bump()).catch(() => undefined);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [state.users, session, bump]);
 
   const value = useMemo<AuthContextValue>(() => ({
     ready,
     needsSetup,
     bootstrapEmail,
+    unavailable,
     session,
     pendingMfa,
     mfaAttempts,
@@ -549,12 +447,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     disableTotp,
     regenerateBackupCodes,
     adminResetTotp,
+    refreshDirectory,
   }), [
-    ready, needsSetup, bootstrapEmail, session, pendingMfa, mfaAttempts, lastEmail, version,
+    ready, needsSetup, bootstrapEmail, unavailable, session, pendingMfa, mfaAttempts, lastEmail, version,
     completeSetup, signIn, verifyMfa, cancelMfa, signOut, changeOwnPassword,
-    issueTemporaryPassword, hasCredential,
-    totpStatus, newTotpSecret, enableTotp,
-    disableTotp, regenerateBackupCodes, adminResetTotp,
+    issueTemporaryPassword, hasCredential, totpStatus, newTotpSecret, enableTotp,
+    disableTotp, regenerateBackupCodes, adminResetTotp, refreshDirectory,
   ]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

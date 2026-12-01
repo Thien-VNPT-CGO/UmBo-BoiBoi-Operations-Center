@@ -18,5 +18,5 @@
     "baseUrl": ".",
     "paths": { "@/*": ["src/*"] }
   },
-  "include": ["src", "vite.config.ts", "vite.haravan.ts", "vite.ocr.ts", "vite.zalo.ts"]
+  "include": ["src", "vite.config.ts", "vite.auth.ts", "vite.haravan.ts", "vite.ocr.ts", "vite.zalo.ts"]
 }

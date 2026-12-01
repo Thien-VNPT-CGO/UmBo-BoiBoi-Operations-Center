@@ -18,6 +18,9 @@ Thumbs.db
 
 # Nhật ký
 *.log
+
+# Bộ nhớ đệm biên dịch TypeScript (tsc -b)
+*.tsbuildinfo
 npm-debug.log*
 
 # Công cụ tải tại máy (cloudflared cho tunnel webhook)
@@ -29,3 +32,7 @@ apps/agent/agent.config.json
 
 # Cầu nối Zalo cá nhân: cookie/phiên Zalo + bộ đệm tin nhắn — tuyệt đối không commit
 apps/zalo-bridge/.data/
+
+# Kho xác thực máy chủ: băm mật khẩu, bí mật TOTP, phiên, mã khởi tạo
+apps/web/.auth/
+.auth/

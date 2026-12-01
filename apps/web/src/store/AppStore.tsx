@@ -121,6 +121,7 @@ type Action =
   | { type: "SET_CURRENT_USER"; id: string }
   | { type: "SESSION_LOGIN"; id: string }
   | { type: "SESSION_RESTORE"; id: string }
+  | { type: "HYDRATE_USERS"; users: User[]; currentUserId?: string }
   | { type: "SESSION_LOGOUT"; actor: string }
   | { type: "CREATE_USER"; user: User }
   | { type: "UPDATE_USER"; id: string; patch: Partial<User> }
@@ -268,15 +269,11 @@ function initialState(): AppState {
   const stored = typeof localStorage !== "undefined" ? localStorage.getItem("umbo-theme") : null;
   const prefersDark = typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches;
   const urlTheme = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("theme") : null;
-  // Danh tính do lớp xác thực quyết định; chỉ khôi phục tài khoản đã lưu khi có
-  // phiên hợp lệ, và bỏ qua tham số ?user= để không vượt qua đăng nhập.
-  const hasSession =
-    typeof localStorage !== "undefined" &&
-    (!!localStorage.getItem("umbo-session-v2") || !!sessionStorage.getItem("umbo-session-v2"));
-  const storedUser = hasSession ? localStorage.getItem("umbo-user") : null;
+  // Danh tính do lớp xác thực máy chủ quyết định (cookie HttpOnly). Trước khi
+  // phiên được tải, chỉ dùng tài khoản gốc làm mặc định; bỏ qua ?user= để không
+  // thể vượt qua đăng nhập. Danh bạ thật được nạp bằng HYDRATE_USERS.
   const users = loadUsers();
-  const requested = storedUser ?? BOOTSTRAP_ADMIN.id;
-  const currentUserId = users.some((u) => u.id === requested && u.status === "ACTIVE") ? requested : BOOTSTRAP_ADMIN.id;
+  const currentUserId = users.some((u) => u.id === BOOTSTRAP_ADMIN.id) ? BOOTSTRAP_ADMIN.id : users[0].id;
   const zaloConfig = loadZaloConfig();
   const zaloCache = loadZaloCache();
   return {
@@ -681,7 +678,7 @@ function reducer(state: AppState, action: Action): AppState {
         ...state,
         currentUserId: target.id,
         users: state.users.map((u) => u.id === target.id ? { ...u, lastLogin: at } : u),
-        audits: audit(state, target.name, "session.login", `${target.email} · ${target.role} · xác thực cục bộ`),
+        audits: audit(state, target.name, "session.login", `${target.email} · ${target.role} · xác thực máy chủ`),
         toasts: toast(state, {
           title: `Xin chào ${target.name.split(" ").slice(-1)[0]}`,
           body: `${target.role} · ${target.scope}`,
@@ -694,6 +691,15 @@ function reducer(state: AppState, action: Action): AppState {
       const target = state.users.find((u) => u.id === action.id);
       if (!target) return state;
       return { ...state, currentUserId: target.id };
+    }
+    case "HYDRATE_USERS": {
+      const list = action.users.length > 0 ? action.users : state.users;
+      const requested = action.currentUserId ?? state.currentUserId;
+      const next =
+        list.find((u) => u.id === requested && u.status === "ACTIVE") ??
+        list.find((u) => u.role === "Quản trị hệ thống" && u.status === "ACTIVE") ??
+        list[0];
+      return { ...state, users: list, currentUserId: next?.id ?? state.currentUserId };
     }
     case "SESSION_LOGOUT": {
       return {

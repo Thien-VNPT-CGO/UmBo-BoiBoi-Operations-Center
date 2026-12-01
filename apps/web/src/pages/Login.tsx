@@ -381,7 +381,8 @@ function BrandPanel() {
 /* ------------------------------------------------------------------ */
 
 function SetupView() {
-  const { bootstrapEmail, completeSetup } = useAuth();
+  const { bootstrapEmail, completeSetup, unavailable } = useAuth();
+  const [token, setToken] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
@@ -390,12 +391,16 @@ function SetupView() {
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy) return;
+    if (!token.trim()) {
+      setError("Nhập mã khởi tạo lấy từ máy chủ.");
+      return;
+    }
     if (password !== confirm) {
       setError("Mật khẩu xác nhận không khớp.");
       return;
     }
     setBusy(true);
-    const result = await completeSetup(password);
+    const result = await completeSetup(password, token);
     setBusy(false);
     if (!result.ok) setError(result.error ?? "Không thể khởi tạo tài khoản quản trị.");
   };
@@ -423,6 +428,23 @@ function SetupView() {
       />
 
       <form className="mt-6 space-y-4" onSubmit={(event) => void submit(event)} noValidate>
+        <Field id="setup-token" label="Mã khởi tạo máy chủ" icon={KeyRound}>
+          <input
+            id="setup-token"
+            value={token}
+            onChange={(event) => { setToken(event.target.value); setError(null); }}
+            placeholder="Dán mã trong .auth/setup-token.txt"
+            autoComplete="off"
+            autoFocus
+            disabled={busy}
+            className={inputClass}
+          />
+        </Field>
+        <p className="-mt-2 flex items-start gap-1.5 text-[0.62rem] leading-relaxed text-muted">
+          <ShieldCheck size={12} className="mt-0.5 shrink-0 text-brand" />
+          Mã chỉ nằm trên máy chủ: xem tệp <code className="font-mono text-ink-2">.auth/setup-token.txt</code> hoặc
+          biến môi trường <code className="font-mono text-ink-2">AUTH_SETUP_TOKEN</code>. Chỉ người triển khai mới có mã này.
+        </p>
         <Field id="setup-password" label="Mật khẩu quản trị" icon={Lock}>
           <PasswordInput
             id="setup-password"
@@ -447,6 +469,7 @@ function SetupView() {
         </Field>
 
         {error && <FormAlert>{error}</FormAlert>}
+        {unavailable && !error && <FormAlert tone="warn">{unavailable}</FormAlert>}
 
         <SubmitButton busy={busy}>Lưu &amp; tiếp tục</SubmitButton>
       </form>
@@ -464,7 +487,7 @@ function SetupView() {
 /* ------------------------------------------------------------------ */
 
 function SignInView({ onForgot }: { onForgot: () => void }) {
-  const { signIn, lastEmail } = useAuth();
+  const { signIn, lastEmail, unavailable } = useAuth();
   const [email, setEmail] = useState(lastEmail || DEFAULT_ADMIN_EMAIL);
   const [password, setPassword] = useState("");
   const [remember, setRemember] = useState(true);
@@ -578,6 +601,7 @@ function SignInView({ onForgot }: { onForgot: () => void }) {
             )}
           </FormAlert>
         )}
+        {unavailable && !error && <FormAlert tone="warn">{unavailable}</FormAlert>}
 
         <SubmitButton busy={busy}>Đăng nhập</SubmitButton>
       </form>
@@ -977,7 +1001,7 @@ export default function Login() {
           </div>
 
           <div className="mt-4 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[0.6rem] text-muted">
-            <span className="flex items-center gap-1"><ShieldCheck size={10} /> Phiên mã hoá cục bộ</span>
+            <span className="flex items-center gap-1"><ShieldCheck size={10} /> Phiên máy chủ · cookie HttpOnly</span>
             <span className="hidden h-3 w-px bg-line-strong sm:block" />
             <span>CÔNG TY TNHH UNIQUE&amp;NICHE GROUP</span>
             <span className="hidden h-3 w-px bg-line-strong sm:block" />

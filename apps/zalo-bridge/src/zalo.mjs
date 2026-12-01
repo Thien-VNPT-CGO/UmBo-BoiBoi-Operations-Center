@@ -704,13 +704,13 @@ export class ZaloBridge {
 
     let loaded = 0;
     let round = 0;
-    let cloudOk = false;
     let isOld = 0;
     let cursor = store.oldestMessage(conversationId)?.msgId || "";
     const senderIds = new Set();
 
     // ---- 1) Cloud message: phân trang lùi theo con trỏ (giống Zalo Web) ----
     const cloudAvailable = typeof client.api?.getCloudMessage === "function";
+    let emptyStreak = 0;
     for (; cloudAvailable && round < maxRounds; round += 1) {
       if (limitReached()) break;
       let page;
@@ -723,7 +723,6 @@ export class ZaloBridge {
         }
         break;
       }
-      cloudOk = true;
       const items = Array.isArray(page?.groupMsgs) ? page.groupMsgs : [];
       for (const item of items) {
         if (limitReached()) break;
@@ -747,9 +746,11 @@ export class ZaloBridge {
       }
 
       const nextCursor = String(page?.lastMsgId ?? "");
-      if (nextCursor && nextCursor !== "0" && nextCursor !== cursor) cursor = nextCursor;
+      const moved = Boolean(nextCursor && nextCursor !== "0" && nextCursor !== cursor);
+      if (moved) cursor = nextCursor;
       isOld = Number(page?.isOld) || 0;
       const hasMore = Number(page?.hasMore) === 1;
+      emptyStreak = items.length === 0 ? emptyStreak + 1 : 0;
       this.broadcast("backfill", {
         accountId,
         conversationId,
@@ -759,14 +760,19 @@ export class ZaloBridge {
         loaded,
         total: store.countMessages(conversationId),
       });
-      if (items.length === 0 || !hasMore) break;
+      // Dịch vụ cloud có thể trả vài trang rỗng liên tiếp (khoảng trống dữ liệu):
+      // chỉ dừng khi hết `hasMore`, con trỏ không nhích, hoặc rỗng 3 trang liền.
+      if (!hasMore || !moved || emptyStreak >= 3) break;
       await sleep(120);
     }
 
     // ---- 2) Dự phòng: xin Zalo đẩy bù qua listener (không cần xác nhận điện thoại) ----
-    if (!cloudOk) {
+    // Chạy khi cloud không có/ không trả được tin nào: đây mới là đường lấy lịch sử
+    // từ điện thoại cho các hội thoại chưa nằm trong kho cloud của Zalo.
+    if (loaded === 0) {
       let idle = 0;
-      for (; round < maxRounds; round += 1) {
+      const fallbackRounds = Math.max(1, Math.min(maxRounds, 10));
+      for (let fRound = 0; fRound < fallbackRounds; fRound += 1) {
         if (limitReached()) break;
         const oldest = store.oldestMessage(conversationId);
         const before = store.countMessages(conversationId);
@@ -785,8 +791,8 @@ export class ZaloBridge {
           accountId,
           conversationId,
           threadId,
-          round: round + 1,
-          rounds: maxRounds,
+          round: fRound + 1,
+          rounds: fallbackRounds,
           loaded,
           total: count,
         });
@@ -1084,6 +1090,8 @@ export class ZaloBridge {
 
       let count = 0;
       const senderIds = new Set();
+      /** Mẫu đầu tiên của mỗi `msgType` trong gói đồng bộ — để soát khi Zalo đổi định dạng. */
+      const typeSamples = new Map();
       for (const synced of result?.conversations ?? []) {
         if (!synced.threadId) continue;
         const threadId = String(synced.threadId);
@@ -1099,6 +1107,11 @@ export class ZaloBridge {
           memberCount: existing?.memberCount || 0,
         });
         for (const raw of synced.messages ?? []) {
+          const typeKey = String(raw?.msgType ?? "");
+          if (!typeSamples.has(typeKey)) {
+            const sample = typeof raw?.content === "string" ? raw.content : JSON.stringify(raw?.content);
+            typeSamples.set(typeKey, String(sample ?? "").slice(0, 160));
+          }
           const normalized = normalizeSyncedMessage({
             account: client.account,
             threadId,
@@ -1124,6 +1137,12 @@ export class ZaloBridge {
           });
           this.broadcast("conversation", updatedConv);
         }
+      }
+
+      // Soát định dạng gói đồng bộ: mỗi msgType một mẫu nội dung, ghi log để hỗ trợ.
+      if (typeSamples.size > 0) {
+        const summary = [...typeSamples].map(([type, sample]) => `${type}="${sample}"`).join(" · ");
+        console.log(`[zalo-bridge] Đồng bộ ${accountId}: msgType mẫu → ${summary.slice(0, 1500)}`);
       }
 
       // Gói đồng bộ không kèm tên người gửi: tra tên thật để thay "Thành viên xxxx".

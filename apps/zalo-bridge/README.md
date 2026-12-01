@@ -148,6 +148,10 @@ chủ, web tự lấy token qua `/api/auth/bridge` — không cần nhập tay.
 | `GET` | `/messages?accountId=&threadId=&limit=` | Tin nhắn trong bộ đệm |
 | `POST` | `/messages` | Gửi tin văn bản; body `{ accountId, threadId, threadType, text }` |
 | `POST` | `/messages/older` | Xin Zalo gửi thêm tin cũ hơn; body `{ accountId, threadId, threadType, lastMsgId? }` (kết quả về qua SSE) |
+| `POST` | `/messages/backfill` | Tải sâu lịch sử hội thoại (cloud message + dự phòng `old_messages`); body `{ accountId, threadId, threadType, rounds?, waitMs? }` → `{ loaded, total, rounds }` |
+| `POST` | `/messages/attachment` | Gửi ảnh/tệp (multipart, tối đa 8 MB) |
+| `POST` | `/messages/recall` | Thu hồi tin của chính mình; body `{ accountId, threadId, threadType, msgId, cliMsgId? }` |
+| `GET` | `/debug/cloud-page?accountId=&threadId=&cursor=&isOld=` | Chẩn đoán: trả đúng một trang cloud message thô (loại tin, nội dung mẫu) để soát khi Zalo đổi định dạng |
 | `POST` | `/messages/read` | Đánh dấu đã đọc; body `{ conversationId }` |
 | `POST` | `/typing` | Gửi trạng thái đang nhập |
 | `GET` | `/events` | SSE: `hello`, `login`, `account`, `account:removed`, `conversations`, `message`, `message:removed`, `conversation`, `sync`, `ping` |

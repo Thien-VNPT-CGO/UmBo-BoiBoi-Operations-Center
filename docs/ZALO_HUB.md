@@ -66,7 +66,11 @@ Thiếu quyền, thao tác bị chặn kèm toast và ghi audit `permission.deni
   - bong bóng trái/phải, tên người gửi trong nhóm, gộp tin cùng người trong 5 phút;
   - chia ngày “Hôm nay / Hôm qua / dd/mm/yyyy”;
   - trích dẫn, ảnh, video, thoại, nhãn dán, tệp, liên kết, vị trí, danh thiếp, thông báo hệ thống;
-  - ô soạn tin Enter để gửi, Shift+Enter xuống dòng, gửi trạng thái đang nhập.
+  - rê chuột lên tin nhắn: thanh tác vụ **Trả lời · Cảm xúc nhanh · Thu hồi · Tuỳ chọn**;
+  - bấm ảnh mở **trình xem ảnh toàn màn hình** (mũi tên ←/→, dải ảnh thu nhỏ, Ctrl+lăn để phóng to);
+  - chuột phải: 6 cảm xúc nhanh, trả lời, sao chép, xem/tải ảnh, ghim tin, thu hồi, xoá khỏi máy;
+  - đầu khung chat: tìm tin trong hội thoại, dải tin đã ghim, gọi thoại/video (chỉ nhắc mở app Zalo), ẩn/hiện cột thông tin;
+  - ô soạn tin Enter để gửi, Shift+Enter xuống dòng, gửi trạng thái đang nhập, gửi ảnh và tệp thật qua cầu nối (tối đa 8 MB).
 - Cột phải (desktop): thông tin hội thoại, kênh nhận, phân công, ca trực hiện tại.
 - Nhân viên chat không có `zalo.inbox.viewAll` chỉ thấy hội thoại có assignment thuộc về mình.
 
@@ -234,7 +238,9 @@ Các action phân công/ca làm kiểm tra quyền trong cả store và UI.
 
 ## 9. Giới hạn đã biết
 
-- Chưa gửi tệp/ảnh từ web; chỉ gửi văn bản (tệp nhận về vẫn hiển thị).
+- Chưa gửi được nhãn dán/vị trí/danh thiếp/tin thoại từ web (nhận về vẫn hiển thị); ảnh &amp; tệp gửi được tối đa 8 MB.
+- Tin trả lời (trích dẫn) khi gửi từ web chỉ hiển thị phía web; Zalo nhận nội dung văn bản thuần.
+- Ghim tin và “xoá khỏi máy” lưu trên trình duyệt, chưa đẩy lên Zalo.
 - Phân công/ca làm chưa đồng bộ giữa nhiều máy; mỗi trình duyệt giữ bản riêng.
 - Lịch sử phụ thuộc Zalo và thao tác xác nhận trên điện thoại; không phải kho lưu trữ vĩnh viễn.
 - Chưa có thông báo đẩy khi tab đóng; chỉ cập nhật khi trang mở và SSE còn sống.

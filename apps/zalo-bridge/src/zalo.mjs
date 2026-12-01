@@ -576,14 +576,17 @@ export class ZaloBridge {
     if (before.length >= 40) return; // bộ đệm đã có lịch sử, không xin thêm tự động
     this.backfilled.add(key);
     const client = this.clients.get(account.id);
-    if (!client?.api?.listener || !client.live) return;
-    const type = threadType === "group" ? ThreadType.Group : ThreadType.User;
-    const lastMsgId = message?.msgId || message?.cliMsgId || null;
-    try {
-      client.api.listener.requestOldMessages(type, lastMsgId);
-    } catch (error) {
-      console.warn("[zalo-bridge] Không xin được tin cũ", account.id, threadId, messageOf(error));
-    }
+    if (!client?.live) return;
+    // Ưu tiên cloud message (nội dung đầy đủ như Zalo Web); lỗi mới xin `old_messages`.
+    void this.backfillHistory({ accountId: account.id, threadId, threadType, rounds: 3 })
+      .catch(() => {
+        const type = threadType === "group" ? ThreadType.Group : ThreadType.User;
+        try {
+          client.api.listener.requestOldMessages(type, message?.msgId || message?.cliMsgId || null);
+        } catch (error) {
+          console.warn("[zalo-bridge] Không xin được tin cũ", account.id, threadId, messageOf(error));
+        }
+      });
   }
 
   /** Web yêu cầu tải thêm tin cũ hơn nữa cho hội thoại đang mở. */

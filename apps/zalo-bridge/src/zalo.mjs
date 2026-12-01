@@ -23,6 +23,19 @@ const QR_EVENT = {
 
 const GROUP_BATCH = 40;
 
+/** Giới hạn tệp đính kèm gửi qua cầu nối (Zalo giới hạn ~25 MB, ở đây chặn 8 MB cho nhẹ). */
+const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+/** Ảnh thu nhỏ lưu kèm tin nhắn đã gửi (base64) — đủ để hiện ngay, không phình bộ đệm. */
+const MAX_THUMB_CHARS = 120_000;
+
+/** Tên tệp an toàn, luôn có phần mở rộng vì zca-js yêu cầu `filename.extension`. */
+function safeFileName(name, mime) {
+  const raw = String(name || "").trim().replace(/[\\/:*?"<>|\r\n]+/g, "_").slice(-120);
+  if (/\.[a-z0-9]{1,8}$/i.test(raw)) return raw;
+  const ext = String(mime || "").split("/")[1]?.split(";")[0]?.replace(/[^a-z0-9]/gi, "") || "bin";
+  return `${raw || "tep"}.${ext}`;
+}
+
 /** Trạng thái thiết bị trả về trong quá trình đồng bộ lịch sử (zca-js `SyncDeviceStatus`). */
 const SYNC_DEVICE_STATUS = {
   1: "Điện thoại đang hoạt động",
@@ -626,8 +639,100 @@ export class ZaloBridge {
     return stored;
   }
 
-  async sendTyping({ accountId, threadId, threadType }) {
+  /* ---------------- tệp đính kèm ---------------- */
+
+  async sendAttachment({ accountId, threadId, threadType, text, fileName, mime, dataBase64, thumbBase64, width, height, kind }) {
     const client = this.clients.get(accountId);
+    if (!client) throw new Error("Tài khoản Zalo chưa kết nối trên cầu nối.");
+    if (!client.live) throw new Error("Kênh đang mất kết nối, chờ kết nối lại rồi thử.");
+
+    const data = Buffer.from(String(dataBase64 || ""), "base64");
+    if (!data.length) throw new Error("Thiếu dữ liệu tệp đính kèm.");
+    if (data.length > MAX_ATTACHMENT_BYTES) {
+      throw new Error(`Tệp quá lớn (tối đa ${Math.round(MAX_ATTACHMENT_BYTES / 1024 / 1024)} MB).`);
+    }
+
+    const type = threadType === "group" ? ThreadType.Group : ThreadType.User;
+    const body = String(text ?? "").trim();
+    const name = safeFileName(fileName, mime);
+    const response = await client.api.sendMessage({
+      msg: body,
+      attachments: [{
+        data,
+        filename: name,
+        metadata: {
+          totalSize: data.length,
+          ...(Number(width) > 0 ? { width: Number(width) } : {}),
+          ...(Number(height) > 0 ? { height: Number(height) } : {}),
+        },
+      }],
+    }, threadId, type);
+
+    const ts = Date.now();
+    const conversationId = conversationIdOf(accountId, threadId);
+    const msgId = String(response?.message?.msgId ?? response?.attachment?.[0]?.msgId ?? `local-${ts}`);
+    const attachmentKind = kind === "image" || kind === "video" ? kind : "file";
+    const thumb = String(thumbBase64 || "");
+    let preview = thumb && thumb.length <= MAX_THUMB_CHARS ? `data:${mime || "image/jpeg"};base64,${thumb}` : "";
+    // Không tạo được ảnh thu nhỏ: dùng chính dữ liệu gốc nếu còn nhẹ, để bong bóng không trống.
+    if (!preview && attachmentKind === "image" && data.length <= 400 * 1024) {
+      preview = `data:${mime || "image/jpeg"};base64,${String(dataBase64)}`;
+    }
+    const normalized = {
+      id: `${conversationId}:${msgId}`,
+      conversationId,
+      accountId,
+      threadId,
+      threadType,
+      msgId,
+      cliMsgId: "",
+      at: new Date(ts).toISOString(),
+      ts,
+      kind: attachmentKind,
+      text: body,
+      attachments: [{
+        kind: attachmentKind,
+        url: preview || undefined,
+        thumb: preview || undefined,
+        title: name,
+        mime: mime || "",
+        size: data.length,
+        ...(Number(width) > 0 ? { width: Number(width) } : {}),
+        ...(Number(height) > 0 ? { height: Number(height) } : {}),
+      }],
+      senderId: accountId,
+      senderName: "Bạn",
+      isSelf: true,
+      quote: null,
+      rawType: "webchat",
+    };
+    const stored = store.appendMessage(normalized);
+    const updated = store.touchConversation({ accountId, threadId, threadType, message: stored });
+    this.broadcast("message", {
+      accountId,
+      conversationId: stored.conversationId,
+      message: stored,
+      conversation: updated,
+    });
+    return stored;
+  }
+
+  /** Thu hồi tin nhắn của chính mình trên Zalo (trong 24 giờ như ứng dụng). */
+  async recallMessage({ accountId, threadId, threadType, msgId, cliMsgId }) {
+    const client = this.clients.get(accountId);
+    if (!client) throw new Error("Tài khoản Zalo chưa kết nối trên cầu nối.");
+    if (!client.live) throw new Error("Kênh đang mất kết nối, chờ kết nối lại rồi thử.");
+    if (!msgId) throw new Error("Thiếu mã tin nhắn cần thu hồi.");
+    const type = threadType === "group" ? ThreadType.Group : ThreadType.User;
+    await client.api.undo({ msgId, cliMsgId: cliMsgId || msgId }, threadId, type);
+    const conversationId = conversationIdOf(accountId, threadId);
+    if (store.deleteMessage(conversationId, String(msgId))) {
+      this.broadcast("message:removed", { conversationId, msgId: String(msgId) });
+    }
+    return true;
+  }
+
+  async sendTyping({ accountId, threadId, threadType }) {    const client = this.clients.get(accountId);
     if (!client) return false;
     const type = threadType === "group" ? ThreadType.Group : ThreadType.User;
     try {

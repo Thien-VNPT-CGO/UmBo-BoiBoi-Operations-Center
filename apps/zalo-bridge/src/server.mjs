@@ -115,6 +115,17 @@ async function readJson(req) {
   }
 }
 
+/** Ảnh/tệp đính kèm gửi dạng base64 nên cần giới hạn lớn hơn tin nhắn văn bản. */
+async function readJsonLarge(req) {
+  const raw = await readBody(req, 12 * 1024 * 1024);
+  if (!raw) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    throw new Error("JSON không hợp lệ");
+  }
+}
+
 function authorised(req, url) {
   if (!TOKEN) return true;
   const header = req.headers["x-bridge-token"];
@@ -248,6 +259,38 @@ td{padding:6px 12px;border-bottom:1px solid #eee}</style>
         text: body.text,
       });
       sendJson(res, 200, { ok: true, message });
+      return;
+    }
+
+    if (req.method === "POST" && path === "/messages/attachment") {
+      const body = await readJsonLarge(req);
+      const message = await bridge.sendAttachment({
+        accountId: body.accountId,
+        threadId: String(body.threadId ?? ""),
+        threadType: body.threadType === "group" ? "group" : "user",
+        text: body.text,
+        fileName: body.fileName,
+        mime: body.mime,
+        dataBase64: body.dataBase64,
+        thumbBase64: body.thumbBase64,
+        width: body.width,
+        height: body.height,
+        kind: body.kind,
+      });
+      sendJson(res, 200, { ok: true, message });
+      return;
+    }
+
+    if (req.method === "POST" && path === "/messages/recall") {
+      const body = await readJson(req);
+      await bridge.recallMessage({
+        accountId: body.accountId,
+        threadId: String(body.threadId ?? ""),
+        threadType: body.threadType === "group" ? "group" : "user",
+        msgId: body.msgId,
+        cliMsgId: body.cliMsgId,
+      });
+      sendJson(res, 200, { ok: true });
       return;
     }
 

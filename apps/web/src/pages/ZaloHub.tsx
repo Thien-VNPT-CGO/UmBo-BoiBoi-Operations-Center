@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle, ArrowLeft, CalendarClock, CheckCircle2, Clock, Copy, Download,
-  ExternalLink, FileText, History, Image as ImageIcon, Inbox, Link2, Loader2, LogOut, MapPin, MessageCircleMore,
+  ExternalLink, FileText, History, Image as ImageIcon, Inbox, Info, Link2, Loader2, LogOut, MapPin, MessageCircleMore,
   Mic, MoreHorizontal, Pencil, Phone, Plus, QrCode, Radio, RefreshCw, Reply, Search, Send, ShieldAlert, Smartphone,
   Smile, Sticker, Trash2, UserCheck, Users, Video, Wifi, WifiOff, X,
 } from "lucide-react";
@@ -11,7 +11,8 @@ import { useApp } from "../store/AppStore";
 import { cn, fmtTime, initials, timeAgo } from "../lib/utils";
 import {
   bridgeAccounts, bridgeCancelLogin, bridgeConversations, bridgeHealth, bridgeLoginState, bridgeLogout,
-  bridgeMarkRead, bridgeMessages, bridgeOlder, bridgeRefresh, bridgeSend, bridgeStartLogin, bridgeSyncHistory,
+  bridgeMarkRead, bridgeMessages, bridgeOlder, bridgeRecall, bridgeRefresh, bridgeSend, bridgeSendAttachment,
+  bridgeStartLogin, bridgeSyncHistory,
   bridgeTyping, bridgeEvents, bridgeStateFromError, storeBridgeUrl, storeBridgeToken,
   type ZaloLoginState,
 } from "../lib/zaloBridge";
@@ -20,7 +21,7 @@ import type {
   ZaloAccount, ZaloAccountStatus, ZaloAttachment, ZaloConversation, ZaloMessage, ZaloPinnedMessage,
   ZaloReaction, ZaloShift, ZaloSyncEvent, ZaloMessageStatus,
 } from "../lib/types";
-import { EmojiPicker, MessageReactions, TypingIndicator, ChatToolbar } from "../components/chat";
+import { EmojiPicker, MessageReactions, TypingIndicator, ChatToolbar, ImageViewer, type ImageViewerItem } from "../components/chat";
 
 /* ------------------------------------------------------------------ */
 /*  Hằng số & tiện ích                                                 */
@@ -142,6 +143,20 @@ export default function ZaloHub() {
   /** Menu chuột phải trên một tin nhắn. */
   const [contextMenu, setContextMenu] = useState<{ message: ZaloMessage; x: number; y: number } | null>(null);
   const [uploadingFile, setUploadingFile] = useState(false);
+  /** Ảnh đang xem toàn màn hình (index trong danh sách ảnh của hội thoại). */
+  const [galleryIndex, setGalleryIndex] = useState<number | null>(null);
+  /** Tin nhắn đã ghim theo hội thoại (lưu trên máy như Zalo Web). */
+  const [pinnedBy, setPinnedBy] = useState<Record<string, string>>({});
+  /** Ô tìm kiếm trong hội thoại đang mở. */
+  const [convSearchOpen, setConvSearchOpen] = useState(false);
+  const [convSearch, setConvSearch] = useState("");
+  const [searchHit, setSearchHit] = useState(0);
+  /** Ẩn/hiện cột thông tin hội thoại bên phải. */
+  const [showInfo, setShowInfo] = useState(true);
+  /** Tin nhắn đã xoá khỏi máy (không ảnh hưởng Zalo). */
+  const [hiddenIds, setHiddenIds] = useState<Record<string, true>>({});
+  /** Ô chọn tệp ẩn của nút “Đính kèm”. */
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [qrOpen, setQrOpen] = useState(false);
   const [shiftOpen, setShiftOpen] = useState(false);
   const [editingShift, setEditingShift] = useState<ZaloShift | null>(null);
@@ -346,8 +361,57 @@ export default function ZaloHub() {
     }
   }, [visibleConversations, selectedId, state.zaloConversations]);
 
-  const messages = selected ? state.zaloMessages[selected.id] ?? [] : [];
+  const messages = selected
+    ? (state.zaloMessages[selected.id] ?? []).filter((message) => !hiddenIds[message.id])
+    : [];
   const msgLimit = selected && msgView.id === selected.id ? msgView.limit : MESSAGE_PAGE;
+
+  /** Toàn bộ ảnh trong hội thoại — dùng cho trình xem ảnh kiểu Zalo (chuyển trái/phải). */
+  const galleryItems = useMemo<ImageViewerItem[]>(() => messages.flatMap((message) =>
+    message.attachments
+      .filter((attachment) => attachment.kind === "image" && (attachment.url || attachment.thumb))
+      .map((attachment, index) => ({
+        id: `${message.id}-${index}`,
+        url: attachment.url,
+        thumb: attachment.thumb,
+        title: attachment.title,
+        senderName: message.senderName,
+        at: message.ts,
+      }))), [messages]);
+
+  const openImage = useCallback((url?: string) => {
+    if (!url) return;
+    const index = galleryItems.findIndex((item) => item.url === url || item.thumb === url);
+    setGalleryIndex(index >= 0 ? index : 0);
+  }, [galleryItems]);
+
+  /** Tin nhắn đang ghim của hội thoại (như dải “Tin nhắn đã ghim” trên Zalo). */
+  const pinnedMessage = selected ? messages.find((message) => message.id === pinnedBy[selected.id]) ?? null : null;
+
+  /** Từ khoá tìm trong hội thoại đang mở. */
+  const searchMatches = useMemo(() => {
+    const keyword = convSearch.trim().toLowerCase();
+    if (!keyword) return [] as string[];
+    return messages
+      .filter((message) => (message.text || "").toLowerCase().includes(keyword))
+      .map((message) => message.id);
+  }, [messages, convSearch]);
+
+  const scrollToMessage = (messageId: string) => {
+    const host = scrollRef.current;
+    const target = host?.querySelector<HTMLElement>(`[data-msg-id="${messageId}"]`);
+    if (!target) return;
+    target.scrollIntoView({ block: "center", behavior: "smooth" });
+    target.classList.add("is-flash");
+    window.setTimeout(() => target.classList.remove("is-flash"), 1200);
+  };
+
+  const jumpToMatch = (delta: number) => {
+    if (searchMatches.length === 0) return;
+    const next = (searchHit + delta + searchMatches.length) % searchMatches.length;
+    setSearchHit(next);
+    scrollToMessage(searchMatches[next]);
+  };
 
   /* ---------------- ca làm của nhân viên chat ---------------- */
   /** Nhân viên chat có ca áp dụng cho kênh này không; nếu có thì chỉ gửi trong ca. */
@@ -588,42 +652,96 @@ export default function ZaloHub() {
     setEmojiPickerOpen(false);
   };
 
-  const handleAddImage = (file: File) => {
-    if (!selected) return;
+  /** Đọc tệp thành base64 (bỏ tiền tố `data:...;base64,`). */
+  const fileToBase64 = (file: File) => new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
-      const dataUrl = reader.result as string;
-      const optimistic: ZaloMessage = {
-        id: "opt-" + Date.now(),
-        conversationId: selected.id,
+      const result = String(reader.result || "");
+      resolve(result.includes(",") ? result.slice(result.indexOf(",") + 1) : "");
+    };
+    reader.onerror = () => reject(new Error("Không đọc được tệp."));
+    reader.readAsDataURL(file);
+  });
+
+  /** Ảnh thu nhỏ + kích thước gốc để hiện ngay sau khi gửi (Zalo trả URL thật sau đó). */
+  const makeThumb = (file: File) => new Promise<{ thumb: string; width: number; height: number }>((resolve) => {
+    if (!file.type.startsWith("image/")) return resolve({ thumb: "", width: 0, height: 0 });
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const scale = Math.min(1, 360 / Math.max(img.width, img.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        URL.revokeObjectURL(url);
+        resolve({ thumb: "", width: img.width, height: img.height });
+        return;
+      }
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const data = canvas.toDataURL("image/jpeg", 0.72);
+      URL.revokeObjectURL(url);
+      resolve({ thumb: data.slice(data.indexOf(",") + 1), width: img.width, height: img.height });
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); resolve({ thumb: "", width: 0, height: 0 }); };
+    img.src = url;
+  });
+
+  /** Gửi ảnh/tệp thật qua cầu nối (zca-js tải lên Zalo). */
+  const sendAttachment = async (file: File) => {
+    if (!selected) return;
+    if (!canSendNow) {
+      addToast({
+        title: "Chưa gửi được tệp",
+        body: canReply ? "Ngoài ca làm nên không thể gửi tệp." : "Bạn cần quyền “Trả lời hội thoại Zalo”.",
+        severity: "P2",
+        route: "/zalo-hub",
+      });
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      addToast({ title: "Tệp quá lớn", body: "Cầu nối chỉ gửi được tệp tối đa 8 MB.", severity: "P2", route: "/zalo-hub" });
+      return;
+    }
+    setUploadingFile(true);
+    try {
+      const isImage = file.type.startsWith("image/");
+      const [dataBase64, meta] = await Promise.all([fileToBase64(file), makeThumb(file)]);
+      await bridgeSendAttachment({
         accountId: selected.accountId,
         threadId: selected.threadId,
         threadType: selected.threadType,
-        msgId: "opt-" + Date.now(),
-        at: new Date().toISOString(),
-        ts: Date.now(),
-        kind: "image",
-        text: "",
-        attachments: [{ kind: "image", url: dataUrl, title: file.name, size: file.size }],
-        senderId: currentUser.id,
-        senderName: currentUser.name,
-        isSelf: true,
-        status: "sending",
-      };
-      setDraft("");
+        fileName: file.name,
+        mime: file.type || "application/octet-stream",
+        dataBase64,
+        thumbBase64: meta.thumb,
+        width: meta.width || undefined,
+        height: meta.height || undefined,
+        kind: isImage ? "image" : "file",
+      });
+      addToast({ title: isImage ? "Đã gửi ảnh" : "Đã gửi tệp", body: file.name, severity: "P3", route: "/zalo-hub" });
+    } catch (error) {
       addToast({
-        title: "Đang gửi hình ảnh",
-        body: "Hình ảnh sẽ được gửi khi cầu nối hỗ trợ tải tệp. Hiện tại hiển thị bản dự thi trên máy bạn.",
-        severity: "P3",
+        title: "Không gửi được tệp",
+        body: error instanceof Error ? error.message : "Cầu nối chưa xử lý được tệp này.",
+        severity: "P2",
         route: "/zalo-hub",
       });
-    };
-    reader.readAsDataURL(file);
+    } finally {
+      setUploadingFile(false);
+    }
   };
 
-  const handleAddSticker = (stickerId: string) => {
-    if (!selected) return;
-    insertAtCursor(`[${stickerId}]`);
+  const handleAddImage = (file: File) => { void sendAttachment(file); };
+
+  const handleAddSticker = (_stickerId: string) => {
+    addToast({
+      title: "Nhãn dán Zalo",
+      body: "Bộ nhãn dán của Zalo cần API chính thức nên cầu nối chưa gửi được. Nhãn dán nhận về vẫn hiển thị đầy đủ.",
+      severity: "P3",
+      route: "/zalo-hub",
+    });
   };
 
   const handleToggleReaction = (messageId: string, emoji: string) => {
@@ -665,7 +783,12 @@ export default function ZaloHub() {
 
   const openContextMenu = (e: React.MouseEvent, message: ZaloMessage) => {
     e.preventDefault();
-    setContextMenu({ message, x: e.clientX, y: e.clientY });
+    // Giữ menu trong khung nhìn (Zalo cũng lật menu khi sát mép phải/dưới).
+    const width = 208;
+    const height = 340;
+    const x = Math.max(8, Math.min(e.clientX, window.innerWidth - width - 8));
+    const y = Math.max(8, Math.min(e.clientY, window.innerHeight - height - 8));
+    setContextMenu({ message, x, y });
   };
 
   const closeContextMenu = () => {
@@ -675,31 +798,58 @@ export default function ZaloHub() {
   const handleDeleteOwnMessage = () => {
     if (!contextMenu) return;
     const { message } = contextMenu;
-    if (!message.isSelf) {
-      addToast({ title: "Chỉ xóa được tin nhắn của mình", severity: "P2", route: "/zalo-hub" });
-      closeContextMenu();
-      return;
-    }
-    setReactionsByMessage((prev) => {
-      const next = { ...prev };
-      delete next[message.id];
-      return next;
-    });
+    setHiddenIds((prev) => ({ ...prev, [message.id]: true }));
     closeContextMenu();
-    addToast({ title: "Đã xóa tin nhắn (máy khách)", body: "Tin nhắn sẽ bị xoá khỏi khung chat. Cầu nối sẽ hỗ trợ xóa trên Zalo sau.", severity: "P3", route: "/zalo-hub" });
+    addToast({
+      title: "Đã xoá khỏi máy",
+      body: "Tin nhắn chỉ bị ẩn trên trình duyệt này; trên Zalo vẫn còn.",
+      severity: "P3",
+      route: "/zalo-hub",
+    });
   };
 
   const handlePinMessage = () => {
     if (!contextMenu || !selected) return;
     const { message } = contextMenu;
-    setReactionsByMessage((prev) => prev); // giữ nguyên
-    closeContextMenu();
-    addToast({
-      title: "Ghim tin nhắn",
-      body: `Đã ghim: ${message.text || "[đính kèm]"}`,
-      severity: "P3",
-      route: "/zalo-hub",
+    setPinnedBy((prev) => {
+      const next = { ...prev };
+      if (next[selected.id] === message.id) delete next[selected.id];
+      else next[selected.id] = message.id;
+      return next;
     });
+    closeContextMenu();
+  };
+
+  const handleUnpinMessage = () => {
+    if (!selected) return;
+    setPinnedBy((prev) => {
+      const next = { ...prev };
+      delete next[selected.id];
+      return next;
+    });
+  };
+
+  /** Thu hồi tin nhắn thật trên Zalo (giống “Thu hồi” trong ứng dụng). */
+  const handleRecallMessage = async (message: ZaloMessage) => {
+    if (!selected) return;
+    closeContextMenu();
+    try {
+      await bridgeRecall({
+        accountId: selected.accountId,
+        threadId: selected.threadId,
+        threadType: selected.threadType,
+        msgId: message.msgId,
+        cliMsgId: message.cliMsgId,
+      });
+      addToast({ title: "Đã thu hồi tin nhắn", body: "Tin nhắn đã được gỡ trên Zalo.", severity: "P3", route: "/zalo-hub" });
+    } catch (error) {
+      addToast({
+        title: "Không thu hồi được",
+        body: error instanceof Error ? error.message : "Cầu nối chưa phản hồi.",
+        severity: "P2",
+        route: "/zalo-hub",
+      });
+    }
   };
 
   useEffect(() => {
@@ -851,7 +1001,7 @@ export default function ZaloHub() {
       )}
 
       {tab === "inbox" && (
-        <div className={cn("zw-app", selected && "zw-with-info")}>
+        <div className={cn("zw-app", selected && "zw-with-info", selected && !showInfo && "is-info-hidden")}>
           {/* danh sách hội thoại */}
           <div className={cn("zw-sidebar", selected && "is-collapsed")}>
             <div className="zw-side-head">
@@ -986,8 +1136,100 @@ export default function ZaloHub() {
                         currentUserId={currentUser.id}
                       />
                     )}
+                    <button
+                      className={cn("zw-icon-btn", convSearchOpen && "is-active")}
+                      title="Tìm tin nhắn trong hội thoại"
+                      onClick={() => {
+                        setConvSearchOpen((open) => !open);
+                        setConvSearch("");
+                        setSearchHit(0);
+                      }}
+                    >
+                      <Search size={16} />
+                    </button>
+                    <button
+                      className="zw-icon-btn hidden sm:grid"
+                      title="Gọi thoại Zalo"
+                      onClick={() => addToast({
+                        title: "Gọi thoại trên Zalo",
+                        body: "Zalo không mở API gọi điện cho bên thứ ba. Hãy gọi trực tiếp trong ứng dụng Zalo trên điện thoại.",
+                        severity: "P3",
+                        route: "/zalo-hub",
+                      })}
+                    >
+                      <Phone size={16} />
+                    </button>
+                    <button
+                      className="zw-icon-btn hidden sm:grid"
+                      title="Gọi video Zalo"
+                      onClick={() => addToast({
+                        title: "Gọi video trên Zalo",
+                        body: "Tính năng gọi video cần ứng dụng Zalo chính thức, cầu nối không gọi được.",
+                        severity: "P3",
+                        route: "/zalo-hub",
+                      })}
+                    >
+                      <Video size={16} />
+                    </button>
+                    <button
+                      className={cn("zw-icon-btn", showInfo && "is-active")}
+                      title={showInfo ? "Ẩn thông tin hội thoại" : "Hiện thông tin hội thoại"}
+                      onClick={() => setShowInfo((value) => !value)}
+                    >
+                      <Info size={16} />
+                    </button>
                   </div>
                 </div>
+
+                {convSearchOpen && (
+                  <div className="zw-chat-search flex items-center">
+                    <Search size={13} className="zw-search-icon" />
+                    <input
+                      autoFocus
+                      placeholder="Tìm trong hội thoại…"
+                      value={convSearch}
+                      onChange={(event) => { setConvSearch(event.target.value); setSearchHit(0); }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          jumpToMatch(event.shiftKey ? -1 : 1);
+                        }
+                        if (event.key === "Escape") setConvSearchOpen(false);
+                      }}
+                    />
+                    <span className="zw-chat-search-count">
+                      {convSearch.trim() ? `${searchMatches.length ? searchHit + 1 : 0}/${searchMatches.length}` : ""}
+                    </span>
+                    <button className="zw-icon-btn" title="Kết quả trước (Shift+Enter)" onClick={() => jumpToMatch(-1)} disabled={searchMatches.length === 0}>
+                      <ArrowLeft size={14} />
+                    </button>
+                    <button
+                      className="zw-icon-btn"
+                      title="Kết quả sau (Enter)"
+                      onClick={() => jumpToMatch(1)}
+                      disabled={searchMatches.length === 0}
+                      style={{ transform: "rotate(180deg)" }}
+                    >
+                      <ArrowLeft size={14} />
+                    </button>
+                    <button className="zw-icon-btn" title="Đóng tìm kiếm" onClick={() => setConvSearchOpen(false)}>
+                      <X size={14} />
+                    </button>
+                  </div>
+                )}
+
+                {pinnedMessage && (
+                  <div className="zw-pin-bar">
+                    <span className="zw-pin-icon"><MapPin size={13} /></span>
+                    <button className="zw-pin-main" onClick={() => scrollToMessage(pinnedMessage.id)} title="Xem tin nhắn đã ghim">
+                      <span className="zw-pin-title">Tin nhắn đã ghim</span>
+                      <span className="zw-pin-text">{pinnedMessage.senderName}: {pinnedMessage.text || "[đính kèm]"}</span>
+                    </button>
+                    <button className="zw-icon-btn" onClick={handleUnpinMessage} title="Bỏ ghim">
+                      <X size={13} />
+                    </button>
+                  </div>
+                )}
 
                 <div ref={scrollRef} className="zw-thread scroll-thin">
                   {messages.length === 0 ? (
@@ -1021,7 +1263,12 @@ export default function ZaloHub() {
                         return (
                           <div
                             key={message.id}
-                            className="zw-msg-row"
+                            data-msg-id={message.id}
+                            className={cn(
+                              "zw-msg-row",
+                              convSearch.trim() && searchMatches.includes(message.id) && "is-hit",
+                              convSearch.trim() && searchMatches[searchHit] === message.id && "is-hit-active",
+                            )}
                             onContextMenu={(e) => openContextMenu(e, message)}
                           >
                             {showDay && (
@@ -1032,18 +1279,27 @@ export default function ZaloHub() {
                               compact={Boolean(sameSender && !showDay)}
                               threadType={selected.threadType}
                               conversationName={selected.name}
+                              onOpenImage={openImage}
                               actions={
                                 <>
                                   <button className="zw-msg-action" title="Trả lời" onClick={() => handleReplyTo(message)}>
                                     <Reply size={13} />
                                   </button>
                                   <QuickReactions onPick={(emoji) => handleToggleReaction(message.id, emoji)} />
+                                  {message.isSelf && (
+                                    <button className="zw-msg-action" title="Thu hồi tin nhắn" onClick={() => { void handleRecallMessage(message); }}>
+                                      <Trash2 size={13} />
+                                    </button>
+                                  )}
                                   <button className="zw-msg-action" title="Tuỳ chọn khác" onClick={(e) => openContextMenu(e, message)}>
                                     <MoreHorizontal size={14} />
                                   </button>
                                 </>
                               }
                             />
+                            {pinnedBy[selected.id] === message.id && (
+                              <p className="zw-msg-pin"><MapPin size={9} /> Đã ghim</p>
+                            )}
                             <div className="zw-msg-foot flex items-center justify-between">
                               {messageReactions.length > 0 && (
                                 <MessageReactions
@@ -1092,19 +1348,22 @@ export default function ZaloHub() {
                     </div>
                   )}
                   <div className="zw-composer-row flex items-end">
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      className="hidden"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        event.target.value = "";
+                        if (file) void sendAttachment(file);
+                      }}
+                    />
                     <ChatToolbar
                       disabled={!canSendNow}
                       onAddImage={handleAddImage}
                       onAddSticker={handleAddSticker}
                       onOpenEmoji={() => setEmojiPickerOpen(true)}
-                      onOpenAttachment={() => {
-                        addToast({
-                          title: "Đính kèm tệp",
-                          body: "Tính năng tải tệp qua cầu nối đang được bổ sung.",
-                          severity: "P3",
-                          route: "/zalo-hub",
-                        });
-                      }}
+                      onOpenAttachment={() => fileInputRef.current?.click()}
                       emojiPickerOpen={emojiPickerOpen}
                       onCloseEmoji={() => setEmojiPickerOpen(false)}
                       onEmojiSelect={handleEmojiSelect}
@@ -1148,6 +1407,25 @@ export default function ZaloHub() {
                   <p className="zw-info-name">{selected.name}</p>
                   <p className="zw-info-sub">{selected.threadType === "group" ? `Nhóm · ${selected.memberCount} thành viên` : "Hội thoại cá nhân"}</p>
                   <p className="zw-info-sub font-mono">{selected.threadId}</p>
+                </div>
+
+                <div>
+                  <p className="zw-info-label">Ảnh &amp; tệp trong hội thoại</p>
+                  <div className="zw-info-media grid grid-cols-3 gap-1">
+                    {galleryItems.length === 0 ? (
+                      <p className="zw-info-sub col-span-3">Chưa có ảnh nào trong bộ đệm.</p>
+                    ) : galleryItems.slice(-9).map((item, index) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className="zw-info-thumb"
+                        title={item.title || "Xem ảnh"}
+                        onClick={() => setGalleryIndex(Math.max(0, galleryItems.length - Math.min(9, galleryItems.length) + index))}
+                      >
+                        <img src={item.thumb || item.url} alt="" referrerPolicy="no-referrer" loading="lazy" />
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 <div>
@@ -1445,47 +1723,96 @@ export default function ZaloHub() {
       {/* Menu chuột phải trên tin nhắn */}
       {contextMenu && (
         <div className="fixed z-[100]" style={{ left: contextMenu.x, top: contextMenu.y }} onClick={closeContextMenu}>
-          <div className="rounded-xl border border-line bg-white shadow-xl p-1 min-w-[170px] text-sm">
+          <div className="zw-ctx-menu">
+            <div className="zw-ctx-react">
+              {QUICK_REACTIONS.map((emoji) => (
+                <button
+                  key={emoji}
+                  title={`Thả ${emoji}`}
+                  onClick={(e) => { e.stopPropagation(); handleToggleReaction(contextMenu.message.id, emoji); closeContextMenu(); }}
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
             <button
               onClick={(e) => { e.stopPropagation(); handleReplyTo(contextMenu.message); closeContextMenu(); }}
-              className="flex w-full items-center gap-2 px-3 py-2 text-[0.75rem] text-ink hover:bg-brand/5"
+              className="zw-ctx-item"
             >
               <Reply size={14} /> Trả lời
             </button>
             <button
               onClick={(e) => { e.stopPropagation(); setEmojiPickerOpen(true); closeContextMenu(); }}
-              className="flex w-full items-center gap-2 px-3 py-2 text-[0.75rem] text-ink hover:bg-brand/5"
+              className="zw-ctx-item"
             >
-              <Smile size={14} /> Thích (biểu tượng cảm xúc)
+              <Smile size={14} /> Thêm cảm xúc
             </button>
             <button
               onClick={(e) => {
                 e.stopPropagation();
-                navigator.clipboard.writeText(contextMenu.message.text).then(() => {
+                navigator.clipboard.writeText(contextMenu.message.text || "").then(() => {
                   addToast({ title: "Đã sao chép nội dung tin nhắn", severity: "P3", route: "/zalo-hub" });
+                }).catch(() => {
+                  addToast({ title: "Trình duyệt chặn sao chép", body: "Hãy bôi đen rồi Ctrl+C.", severity: "P3", route: "/zalo-hub" });
                 });
                 closeContextMenu();
               }}
-              className="flex w-full items-center gap-2 px-3 py-2 text-[0.75rem] text-ink hover:bg-brand/5"
+              className="zw-ctx-item"
             >
               <Copy size={14} /> Sao chép
             </button>
-            {contextMenu.message.isSelf && (
+            {contextMenu.message.attachments.some((a) => a.kind === "image" && (a.url || a.thumb)) && (
               <button
-                onClick={(e) => { e.stopPropagation(); handleDeleteOwnMessage(); }}
-                className="flex w-full items-center gap-2 px-3 py-2 text-[0.75rem] text-danger hover:bg-danger/5"
+                onClick={(e) => { e.stopPropagation(); openImage(contextMenu.message.attachments.find((a) => a.kind === "image")?.url); closeContextMenu(); }}
+                className="zw-ctx-item"
               >
-                <Trash2 size={14} /> Xóa tin nhắn của tôi
+                <ImageIcon size={14} /> Xem ảnh
               </button>
+            )}
+            {contextMenu.message.attachments.some((a) => a.url) && (
+              <a
+                onClick={(e) => { e.stopPropagation(); closeContextMenu(); }}
+                href={contextMenu.message.attachments.find((a) => a.url)?.url}
+                download={contextMenu.message.attachments.find((a) => a.url)?.title || "zalo-tep"}
+                target="_blank"
+                rel="noreferrer noopener"
+                className="zw-ctx-item"
+              >
+                <Download size={14} /> Tải xuống
+              </a>
             )}
             <button
               onClick={(e) => { e.stopPropagation(); handlePinMessage(); }}
-              className="flex w-full items-center gap-2 px-3 py-2 text-[0.75rem] text-ink hover:bg-brand/5"
+              className="zw-ctx-item"
             >
-              <MapPin size={14} /> Ghim tin nhắn
+              <MapPin size={14} /> {pinnedBy[selected?.id ?? ""] === contextMenu.message.id ? "Bỏ ghim tin nhắn" : "Ghim tin nhắn"}
+            </button>
+            {contextMenu.message.isSelf && (
+              <button
+                onClick={(e) => { e.stopPropagation(); void handleRecallMessage(contextMenu.message); }}
+                className="zw-ctx-item is-danger"
+              >
+                <Trash2 size={14} /> Thu hồi tin nhắn
+              </button>
+            )}
+            <button
+              onClick={(e) => { e.stopPropagation(); handleDeleteOwnMessage(); }}
+              className="zw-ctx-item is-danger"
+            >
+              <X size={14} /> Xoá khỏi máy
             </button>
           </div>
         </div>
+      )}
+
+      {/* Xem ảnh toàn màn hình như Zalo */}
+      {galleryIndex !== null && galleryItems.length > 0 && (
+        <ImageViewer
+          items={galleryItems}
+          index={Math.min(galleryIndex, galleryItems.length - 1)}
+          onIndexChange={setGalleryIndex}
+          onClose={() => setGalleryIndex(null)}
+        />
       )}
 
       <ConfirmDialog
@@ -1611,8 +1938,9 @@ function QuickReactions({ onPick }: { onPick: (emoji: string) => void }) {
   );
 }
 
-function MessageBubble({ message, compact, threadType, conversationName, actions }: {
-  message: ZaloMessage; compact: boolean; threadType: "user" | "group"; conversationName: string; actions?: React.ReactNode;
+function MessageBubble({ message, compact, threadType, conversationName, actions, onOpenImage }: {
+  message: ZaloMessage; compact: boolean; threadType: "user" | "group"; conversationName: string;
+  actions?: React.ReactNode; onOpenImage?: (url?: string) => void;
 }) {
   const self = message.isSelf;
   const mediaOnly = message.kind !== "system"
@@ -1646,7 +1974,12 @@ function MessageBubble({ message, compact, threadType, conversationName, actions
               {message.attachments.length > 0 && (
                 <div className={cn("space-y-1.5", message.text && "mt-1.5")}>
                   {message.attachments.map((attachment, index) => (
-                    <AttachmentView key={`${message.id}-${index}`} attachment={attachment} self={self} />
+                    <AttachmentView
+                      key={`${message.id}-${index}`}
+                      attachment={attachment}
+                      self={self}
+                      onOpenImage={() => onOpenImage?.(attachment.url || attachment.thumb)}
+                    />
                   ))}
                 </div>
               )}
@@ -1663,21 +1996,22 @@ function MessageBubble({ message, compact, threadType, conversationName, actions
   );
 }
 
-function AttachmentView({ attachment, self }: { attachment: ZaloAttachment; self: boolean }) {
+function AttachmentView({ attachment, self, onOpenImage }: {
+  attachment: ZaloAttachment; self: boolean; onOpenImage?: () => void;
+}) {
   const linkClass = cn("zw-attach", self && "is-self");
 
   switch (attachment.kind) {
     case "image":
       return (
-        <a href={attachment.url || attachment.thumb} target="_blank" rel="noreferrer noopener" className="block">
+        <button type="button" className="zw-attach-image" onClick={onOpenImage} title="Xem ảnh lớn">
           <img
             src={attachment.thumb || attachment.url}
             alt={attachment.title || "Hình ảnh"}
             referrerPolicy="no-referrer"
             loading="lazy"
-            className="max-h-64 max-w-full rounded-lg object-cover"
           />
-        </a>
+        </button>
       );
     case "sticker":
       return attachment.thumb

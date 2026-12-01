@@ -202,8 +202,41 @@ export function bridgeSend(input: {
   }, baseUrl);
 }
 
-export function bridgeMarkRead(conversationId: string, baseUrl = ZALO_BRIDGE_URL) {
-  return request<{ ok: true; conversation: ZaloConversation | null }>("/messages/read", {
+/** Gửi ảnh/tệp đính kèm: dữ liệu base64, cầu nối chuyển thành tệp thật trên Zalo. */
+export function bridgeSendAttachment(input: {
+  accountId: string;
+  threadId: string;
+  threadType: ZaloThreadType;
+  text?: string;
+  fileName: string;
+  mime: string;
+  dataBase64: string;
+  thumbBase64?: string;
+  width?: number;
+  height?: number;
+  kind?: "image" | "video" | "file";
+}, baseUrl = ZALO_BRIDGE_URL) {
+  return request<{ ok: true; message: ZaloMessage }>("/messages/attachment", {
+    method: "POST",
+    body: JSON.stringify(input),
+  }, baseUrl);
+}
+
+/** Thu hồi tin nhắn của chính mình trên Zalo. */
+export function bridgeRecall(input: {
+  accountId: string;
+  threadId: string;
+  threadType: ZaloThreadType;
+  msgId: string;
+  cliMsgId?: string;
+}, baseUrl = ZALO_BRIDGE_URL) {
+  return request<{ ok: true }>("/messages/recall", {
+    method: "POST",
+    body: JSON.stringify(input),
+  }, baseUrl);
+}
+
+export function bridgeMarkRead(conversationId: string, baseUrl = ZALO_BRIDGE_URL) {  return request<{ ok: true; conversation: ZaloConversation | null }>("/messages/read", {
     method: "POST",
     body: JSON.stringify({ conversationId }),
   }, baseUrl);

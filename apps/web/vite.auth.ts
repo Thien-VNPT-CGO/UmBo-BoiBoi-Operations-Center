@@ -915,7 +915,7 @@ export function authServer(): Plugin {
   const handleSetup = async (req: ProxyRequest, res: ProxyResponse) => {
     const body = await readJson(req);
     const password = typeof body.password === "string" ? body.password : "";
-    const token = typeof body.token === "string" ? body.token : "";
+    const token = typeof body.token === "string" ? body.token.trim() : "";
     const db = state.db;
 
     if (Object.keys(db.credentials).length > 0) {
@@ -927,7 +927,9 @@ export function authServer(): Plugin {
     if (!token || !safeEqual(token, expected)) {
       sendJson(res, 403, {
         ok: false,
-        error: "Mã khởi tạo không đúng. Xem mã trong tệp .auth/setup-token.txt trên máy chủ.",
+        error:
+          `Mã khởi tạo không đúng. Dùng đúng mã trong tệp ${join(state.config.dir, "setup-token.txt")} ` +
+          "trên máy chủ đang chạy (không dùng mã của máy local).",
       });
       return;
     }

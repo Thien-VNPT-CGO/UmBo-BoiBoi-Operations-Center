@@ -646,16 +646,18 @@ export function Shell({ children }: { children: React.ReactNode }) {
 /*  Page header                                                        */
 /* ------------------------------------------------------------------ */
 export function PageHeader({
-  code, title, description, actions, badges, tabs,
+  code, title, description, actions, badges, tabs, compact = false,
 }: {
   code?: string; title: string; description?: string; actions?: React.ReactNode;
   badges?: React.ReactNode; tabs?: React.ReactNode;
+  /** Trên điện thoại: ẩn đường dẫn + mô tả để nhường chỗ cho nội dung chính. */
+  compact?: boolean;
 }) {
   const loc = useLocation();
   const meta = code ? modules.find((m) => m.code === code) : moduleByRoute[loc.pathname];
   return (
-    <div className="mb-4">
-      <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[0.68rem] text-muted">
+    <div className={cn("mb-4", compact && "page-head-compact")}>
+      <div className="page-head-crumb mb-2 flex flex-wrap items-center gap-1.5 text-[0.68rem] text-muted">
         <Link to="/" className="flex items-center gap-1 rounded hover:text-brand"><Home size={11} /> Trình khởi chạy</Link>
         <ChevronRight size={10} />
         <span className="rounded bg-surface-3 px-1.5 py-0.5 font-mono text-[0.6rem] text-ink-2">{meta?.code ?? code ?? "—"}</span>
@@ -669,7 +671,7 @@ export function PageHeader({
             {meta && <ModuleDataBadge code={meta.code} />}
             {badges}
           </div>
-          {description && <p className="mt-1 max-w-3xl text-[0.8rem] leading-relaxed text-muted">{description}</p>}
+          {description && <p className="page-head-desc mt-1 max-w-3xl text-[0.8rem] leading-relaxed text-muted">{description}</p>}
         </div>
         {actions && <div className="flex flex-wrap items-center gap-1.5">{actions}</div>}
       </div>

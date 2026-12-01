@@ -24,7 +24,7 @@ export function TypingIndicator({ typingUserIds, userNames, currentUserId }: Typ
 
   return (
     <div className="flex items-start gap-2 max-w-[70%]">
-      <div className="flex flex-col items-start gap-1 animate-pulse">
+      <div className="hidden flex-col items-start gap-1 animate-pulse sm:flex">
         <span className="h-3 w-12 rounded-full bg-surface-3"></span>
         <span className="h-3 w-8 rounded-full bg-surface-3"></span>
       </div>
@@ -33,7 +33,7 @@ export function TypingIndicator({ typingUserIds, userNames, currentUserId }: Typ
         <span className="h-2 w-2 rounded-full bg-brand animate-bounce" style={{ animationDelay: "150ms" }} />
         <span className="h-2 w-2 rounded-full bg-brand animate-bounce" style={{ animationDelay: "300ms" }} />
       </div>
-      <span className="ml-2 text-[0.68rem] text-muted whitespace-nowrap">{label}</span>
+      <span className="ml-2 hidden text-[0.68rem] text-muted whitespace-nowrap sm:inline">{label}</span>
     </div>
   );
 }

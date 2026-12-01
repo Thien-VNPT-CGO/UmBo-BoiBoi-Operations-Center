@@ -129,6 +129,8 @@ export default function ZaloHub() {
   /** Bộ lọc nhanh kiểu Zalo Web: tất cả / chưa đọc / được phân công. */
   const [convFilter, setConvFilter] = useState<"all" | "unread" | "assigned">("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  /** Điện thoại/máy tính bảng nhỏ: hộp thư và khung chat là hai màn hình riêng như Zalo app. */
+  const isMobile = useIsMobile();
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
@@ -359,10 +361,28 @@ export default function ZaloHub() {
       if (selectedId && !state.zaloConversations.some((c) => c.id === selectedId)) setSelectedId(null);
       return;
     }
-    if (!selectedId || !visibleConversations.some((c) => c.id === selectedId)) {
-      setSelectedId(visibleConversations[0].id);
+    if (!selectedId) {
+      // Trên điện thoại luôn mở danh sách khách trước, nhân viên tự chọn người cần chat.
+      if (!isMobile) setSelectedId(visibleConversations[0].id);
+      return;
     }
-  }, [visibleConversations, selectedId, state.zaloConversations]);
+    if (!visibleConversations.some((c) => c.id === selectedId)) {
+      setSelectedId(isMobile ? null : visibleConversations[0].id);
+    }
+  }, [visibleConversations, selectedId, state.zaloConversations, isMobile]);
+
+  /** Mở khách khác trên điện thoại: đóng bảng thông tin để chat chiếm trọn màn hình. */
+  useEffect(() => {
+    if (isMobile) setShowInfo(false);
+  }, [selectedId, isMobile]);
+
+  /** Khoá cuộn trang nền khi màn hình chat đang phủ toàn bộ điện thoại. */
+  useEffect(() => {
+    if (!isMobile || !selectedId) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { document.body.style.overflow = previous; };
+  }, [isMobile, selectedId]);
 
   const messages = selected
     ? (state.zaloMessages[selected.id] ?? []).filter((message) => !hiddenIds[message.id])
@@ -1017,6 +1037,7 @@ export default function ZaloHub() {
       <PageHeader
         code="M32"
         title="Quản lý Tổng hợp Zalo"
+        compact
         description="Một hộp thư cho toàn bộ tài khoản Zalo cá nhân: đọc và trả lời ngay tại đây, phân công hội thoại cho nhân viên chat và xếp ca làm theo kênh."
         badges={
           <span className="chip" style={{ background: `var(--${bridgeOnline ? "ok" : bridge.status === "offline" ? "danger" : "warn"}-soft)`, color: `var(--${bridgeOnline ? "ok" : bridge.status === "offline" ? "danger" : "warn"})` }}>
@@ -1141,7 +1162,7 @@ export default function ZaloHub() {
                   <button
                     key={conversation.id}
                     type="button"
-                    onClick={() => { setSelectedId(conversation.id); setDraft(""); }}
+                    onClick={() => { setSelectedId(conversation.id); setDraft(""); if (isMobile) setShowInfo(false); }}
                     className={cn("zw-conv", selected?.id === conversation.id && "is-active")}
                   >
                     <ConversationAvatar conversation={conversation} size={44} />
@@ -1178,8 +1199,13 @@ export default function ZaloHub() {
             ) : (
               <>
                 <div className="zw-chat-head flex items-center">
-                  <button className="zw-icon-btn lg:hidden" onClick={() => setSelectedId(null)} aria-label="Quay lại danh sách">
-                    <ArrowLeft size={17} />
+                  <button
+                    className="zw-icon-btn zw-back lg:hidden"
+                    onClick={() => { setSelectedId(null); setShowInfo(false); }}
+                    aria-label="Quay lại danh sách khách"
+                    title="Quay lại danh sách khách"
+                  >
+                    <ArrowLeft size={18} />
                   </button>
                   <ConversationAvatar conversation={selected} size={40} />
                   <div className="zw-chat-id">
@@ -1311,7 +1337,7 @@ export default function ZaloHub() {
                       <span className="zw-empty-icon"><MessageCircleMore size={24} /></span>
                       <p className="zw-empty-title">Chưa có tin nhắn trong bộ đệm</p>
                       <p className="zw-empty-desc">
-                        Tin mới sẽ xuất hiện ngay khi Zalo gửi tới. Để tải lịch sử cũ, mở tab Kênh &amp; tài khoản và chọn “Đồng bộ 30 ngày”
+                        Tin mới sẽ xuất hiện ngay khi Zalo gửi tới. Để tải lịch sử cũ, mở tab Kênh &amp; tài khoản và chọn “Đồng bộ 90 ngày”
                         (cần xác nhận trên điện thoại).
                       </p>
                     </div>
@@ -1473,8 +1499,18 @@ export default function ZaloHub() {
 
           {/* thông tin hội thoại */}
           {selected && (
-            <div className="zw-info hidden xl:flex xl:flex-col">
-              <div className="zw-info-head">Thông tin hội thoại</div>
+            <div className={cn("zw-info", showInfo && "is-open")}>
+              <div className="zw-info-head">
+                <button
+                  className="zw-icon-btn xl:hidden"
+                  onClick={() => setShowInfo(false)}
+                  aria-label="Quay lại hội thoại"
+                  title="Quay lại hội thoại"
+                >
+                  <ArrowLeft size={18} />
+                </button>
+                <span>Thông tin hội thoại</span>
+              </div>
               <div className="zw-info-body flex flex-col">
                 <div className="zw-info-card flex flex-col items-center">
                   <ConversationAvatar conversation={selected} size={58} />
@@ -1991,6 +2027,25 @@ function ConversationAvatar({ conversation, size = 38 }: { conversation: ZaloCon
       {conversation.threadType === "group" ? <Users size={size * 0.45} /> : initials(conversation.name)}
     </span>
   );
+}
+
+/** Màn hình hẹp (< 1024px): dùng bố cục chat toàn màn hình giống Zalo trên điện thoại. */
+function useIsMobile(maxWidth = 1023) {
+  const query = `(max-width: ${maxWidth}px)`;
+  const [isMobile, setIsMobile] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia(query).matches
+      : false,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mql = window.matchMedia(query);
+    const onChange = () => setIsMobile(mql.matches);
+    setIsMobile(mql.matches);
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, [query]);
+  return isMobile;
 }
 
 function AssignmentPill({ conversationId, assignment, canAssign, onRemove }: {

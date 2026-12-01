@@ -428,10 +428,69 @@ textarea.input, .textarea { height: auto; padding: 0.65rem 0.8rem; resize: verti
   --brand-soft: #14304f;
 }
 
+/* ---------- điện thoại: hộp thư → chat toàn màn hình như Zalo app ---------- */
 @media (max-width: 1023px) {
-  .zw-app { height: calc(100dvh - 190px); min-height: 440px; }
+  .zw-app {
+    height: calc(100dvh - 248px);
+    min-height: 340px;
+    border-radius: 12px;
+  }
   .zw-sidebar.is-collapsed,
   .zw-chat.is-collapsed { display: none; }
+
+  /* Mở một khách = mở màn hình chat riêng, phủ toàn bộ như ứng dụng Zalo */
+  .zw-app .zw-chat:not(.is-collapsed) {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    height: 100dvh;
+    max-height: 100dvh;
+  }
+
+  .zw-chat-head {
+    gap: 8px;
+    min-height: 56px;
+    padding-top: calc(6px + env(safe-area-inset-top, 0px));
+    padding-right: max(10px, env(safe-area-inset-right, 0px));
+    padding-bottom: 6px;
+    padding-left: max(10px, env(safe-area-inset-left, 0px));
+  }
+  .zw-back { margin-left: -4px; }
+  .zw-chat-head .zw-assign-chip { display: none; }
+  .zw-chat-title { font-size: 15px; }
+  .zw-chat-sub { font-size: 11px; }
+
+  .zw-thread {
+    padding: 10px 10px 4px;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  .zw-msg-body { max-width: 86%; }
+  .zw-bubble { font-size: 14px; }
+  .zw-attach-image img { max-height: 300px; }
+
+  .zw-composer {
+    padding-top: 6px;
+    padding-right: max(10px, env(safe-area-inset-right, 0px));
+    padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+    padding-left: max(10px, env(safe-area-inset-left, 0px));
+  }
+  .zw-composer .zw-input { font-size: 16px; } /* tránh iOS tự phóng to khi gõ */
+  .zw-send { width: 40px; height: 40px; }
+
+  .zw-chat-search { padding: 6px 8px; }
+  .zw-pin-bar { padding: 6px 10px; }
+
+  /* danh sách khách: vùng chạm rộng và chữ dễ đọc hơn */
+  .zw-conv { padding: 10px 14px; }
+  .zw-conv-name { font-size: 14px; }
+  .zw-conv-preview { font-size: 13px; }
+
+  /* tiêu đề trang gọn lại để nhường chỗ cho hộp thư */
+  .page-head-compact { margin-bottom: 10px; }
+  .page-head-compact .page-head-crumb,
+  .page-head-compact .page-head-desc { display: none; }
+  .page-head-compact h1 { font-size: 1.25rem; }
 }
 
 @media (min-width: 1024px) {
@@ -801,8 +860,34 @@ textarea.input, .textarea { height: auto; padding: 0.65rem 0.8rem; resize: verti
 .zw-note.is-warn { color: var(--warn); }
 
 /* ---------- cột thông tin hội thoại ---------- */
-.zw-info { min-height: 0; border-left: 1px solid var(--zw-line); background: var(--zw-panel); }
-.zw-info-head { padding: 14px 14px 12px; border-bottom: 1px solid var(--zw-line); color: var(--zw-ink); font-size: 13px; font-weight: 600; }
+.zw-info { display: none; min-height: 0; border-left: 1px solid var(--zw-line); background: var(--zw-panel); }
+.zw-info-head { display: flex; align-items: center; gap: 8px; padding: 14px 14px 12px; border-bottom: 1px solid var(--zw-line); color: var(--zw-ink); font-size: 13px; font-weight: 600; }
+
+@media (min-width: 1280px) {
+  .zw-app.zw-with-info .zw-info { display: flex; flex-direction: column; }
+  .zw-app.zw-with-info.is-info-hidden .zw-info { display: none; }
+}
+
+/* Điện thoại: bảng thông tin mở thành màn hình riêng, có nút quay lại */
+@media (max-width: 1023px) {
+  .zw-info.is-open {
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border: 0;
+    background: var(--zw-panel);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+  .zw-info.is-open .zw-info-head {
+    padding-top: calc(10px + env(safe-area-inset-top, 0px));
+    padding-left: max(14px, env(safe-area-inset-left, 0px));
+    font-size: 14px;
+  }
+  .zw-info.is-open .zw-info-body { padding: 14px 16px 20px; }
+}
 .zw-info-body { display: flex; flex: 1; flex-direction: column; gap: 14px; min-height: 0; overflow-y: auto; padding: 14px; }
 .zw-info-card { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 16px 10px; border-radius: 12px; background: var(--zw-bg); text-align: center; }
 .zw-info-name { margin-top: 4px; color: var(--zw-ink); font-size: 13.5px; font-weight: 600; }

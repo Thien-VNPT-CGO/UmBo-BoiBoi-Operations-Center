@@ -72,6 +72,11 @@ Thiếu quyền, thao tác bị chặn kèm toast và ghi audit `permission.deni
   - đầu khung chat: tìm tin trong hội thoại, dải tin đã ghim, gọi thoại/video (chỉ nhắc mở app Zalo), ẩn/hiện cột thông tin;
   - ô soạn tin Enter để gửi, Shift+Enter xuống dòng, gửi trạng thái đang nhập, gửi ảnh và tệp thật qua cầu nối (tối đa 8 MB).
 - Cột phải (desktop): thông tin hội thoại, kênh nhận, phân công, ca trực hiện tại.
+- **Trên điện thoại (< 1024px):** hộp thư và khung chat là hai màn hình riêng như ứng dụng Zalo. Chạm
+  một khách để mở chat phủ toàn màn hình; nút **←** ở đầu khung chat quay lại danh sách khách để chọn
+  người khác chat tiếp. Bảng thông tin hội thoại cũng mở thành màn hình riêng có nút quay lại. Thanh
+  tiêu đề và ô soạn tin chừa vùng an toàn tai thỏ/thanh home, ô nhập dùng cỡ chữ 16px để iOS không tự
+  phóng to khi gõ.
 - Nhân viên chat không có `zalo.inbox.viewAll` chỉ thấy hội thoại có assignment thuộc về mình.
 
 ### Kênh & tài khoản

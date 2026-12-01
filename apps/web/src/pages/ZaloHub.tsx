@@ -164,7 +164,7 @@ export default function ZaloHub() {
   const [shiftOpen, setShiftOpen] = useState(false);
   const [editingShift, setEditingShift] = useState<ZaloShift | null>(null);
   const [confirm, setConfirm] = useState<{ kind: "logout" | "sync"; accountId: string } | null>(null);
-  const [syncDays, setSyncDays] = useState(30);
+  const [syncDays, setSyncDays] = useState(90);
   const [confirmBusy, setConfirmBusy] = useState(false);
   /** Tăng sau mỗi lần đồng bộ xong để tải lại tin của hội thoại đang mở. */
   const [syncTick, setSyncTick] = useState(0);
@@ -1924,8 +1924,8 @@ export default function ZaloHub() {
             >
               <option value={7}>7 ngày</option>
               <option value={14}>14 ngày</option>
-              <option value={30}>30 ngày (khuyến nghị)</option>
-              <option value={90}>90 ngày</option>
+              <option value={30}>30 ngày</option>
+              <option value={90}>90 ngày (khuyến nghị)</option>
               <option value={180}>180 ngày</option>
               <option value={365}>365 ngày</option>
             </select>

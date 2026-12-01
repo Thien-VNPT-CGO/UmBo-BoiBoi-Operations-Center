@@ -10,6 +10,7 @@
  */
 import http from "node:http";
 import fs from "node:fs";
+import zlib from "node:zlib";
 import { URL } from "node:url";
 import {
   BRIDGE_VERSION, DATA_DIR, HOST, PORT, TOKEN, ensureDirs, isOriginAllowed,
@@ -20,6 +21,29 @@ import { flushStore } from "./store.mjs";
 
 ensureDirs();
 store.initStore();
+
+/**
+ * Gói đồng bộ lịch sử Zalo nén bằng zstd. `node:zlib` chỉ giải nén được từ
+ * Node.js 22.15; máy chủ cũ hơn cần gói `fzstd` (zca-js tự dùng khi thiếu).
+ * Thiếu cả hai thì mọi lần đồng bộ đều lỗi nên phải báo rõ ngay khi khởi động.
+ */
+async function checkZstdSupport() {
+  if (typeof zlib.zstdDecompressSync === "function") {
+    console.log(`[zalo-bridge] Giải nén zstd: node:zlib (Node ${process.versions.node}).`);
+    return;
+  }
+  try {
+    await import("fzstd");
+    console.log(`[zalo-bridge] Giải nén zstd: fzstd (Node ${process.versions.node} chưa hỗ trợ sẵn).`);
+  } catch {
+    console.error(
+      "[zalo-bridge] THIẾU BỘ GIẢI NÉN ZSTD: đồng bộ lịch sử Zalo sẽ lỗi. " +
+        "Chạy `npm install` trong apps/zalo-bridge (cài fzstd) hoặc nâng Node lên 22.15+.",
+    );
+  }
+}
+
+await checkZstdSupport();
 
 /* ---------------- SSE ---------------- */
 

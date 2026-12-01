@@ -362,6 +362,24 @@ export default function ZaloHub() {
     return () => { cancelled = true; };
   }, [selected?.id, selected?.accountId, selected?.threadId, bridgeUrl, dispatch, syncTick, msgLimit]);
 
+  /**
+   * Dự phòng cho SSE: nếu proxy/mạng chặn kênh sự kiện, cứ 15 giây tải lại tin
+   * của hội thoại đang mở để dữ liệu mới vẫn xuất hiện gần như tức thời.
+   */
+  useEffect(() => {
+    if (!selected) return;
+    const { accountId, threadId } = selected;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      bridgeMessages(accountId, threadId, msgLimit, bridgeUrl)
+        .then((result) => {
+          dispatch({ type: "ZALO_SET_MESSAGES", conversationId: result.conversationId, messages: result.messages });
+        })
+        .catch(() => { /* cầu nối có thể đang tắt; thử lại ở nhịp kế tiếp */ });
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [selected?.id, selected?.accountId, selected?.threadId, bridgeUrl, dispatch, msgLimit]);
+
   useEffect(() => {
     if (!selected || selected.unread === 0) return;
     dispatch({ type: "ZALO_MARK_READ", conversationId: selected.id });

@@ -55,6 +55,8 @@ export class ZaloBridge {
     this.backfilled = new Set();
     this.startedAt = new Date().toISOString();
     this.lastError = null;
+    /** Đếm tin nhận trực tiếp qua socket để kiểm tra kênh realtime có sống. */
+    this.stats = { messages: 0, lastMessageAt: null };
   }
 
   /* ---------------- trạng thái ---------------- */
@@ -89,6 +91,8 @@ export class ZaloBridge {
       pendingLogins: [...this.logins.values()].filter((login) => !["CONNECTED", "CANCELLED", "DECLINED", "EXPIRED", "ERROR"].includes(login.status)).length,
       syncing: this.syncing.size,
       lastError: this.lastError,
+      messagesReceived: this.stats.messages,
+      lastMessageAt: this.stats.lastMessageAt,
       storageBytes: store.storageSize(),
     };
   }
@@ -117,7 +121,9 @@ export class ZaloBridge {
     let resolveQr;
     const qrReady = new Promise((resolve) => { resolveQr = resolve; });
 
-    const zalo = new Zalo({ logging: process.env.ZALO_DEBUG === "1" });
+    // `selfListen`: tin nhắn do chính tài khoản gửi (từ điện thoại/Zalo Web khác)
+    // cũng phải hiện trong hộp thư chung, nếu không hội thoại sẽ thiếu nửa cuộc trò chuyện.
+    const zalo = new Zalo({ logging: process.env.ZALO_DEBUG === "1", selfListen: true });
     const loginPromise = zalo.loginQR({ userAgent: USER_AGENT, language: "vi" }, (event) => {
       // Người dùng đã huỷ: bỏ qua mọi sự kiện còn đến từ mã QR cũ.
       if (state.status === "CANCELLED") return;
@@ -231,7 +237,9 @@ export class ZaloBridge {
     let successCount = 0;
     for (const session of sessions) {
       try {
-        const zalo = new Zalo({ logging: process.env.ZALO_DEBUG === "1" });
+        // `selfListen`: tin nhắn do chính tài khoản gửi (từ điện thoại/Zalo Web khác)
+    // cũng phải hiện trong hộp thư chung, nếu không hội thoại sẽ thiếu nửa cuộc trò chuyện.
+    const zalo = new Zalo({ logging: process.env.ZALO_DEBUG === "1", selfListen: true });
         const api = await zalo.login({
           imei: session.imei,
           cookie: session.cookie,
@@ -268,7 +276,9 @@ export class ZaloBridge {
       const session = store.loadSessions().find((item) => String(item.uid) === String(accountId));
       if (!session) return;
       try {
-        const zalo = new Zalo({ logging: process.env.ZALO_DEBUG === "1" });
+        // `selfListen`: tin nhắn do chính tài khoản gửi (từ điện thoại/Zalo Web khác)
+    // cũng phải hiện trong hộp thư chung, nếu không hội thoại sẽ thiếu nửa cuộc trò chuyện.
+    const zalo = new Zalo({ logging: process.env.ZALO_DEBUG === "1", selfListen: true });
         const api = await zalo.login({
           imei: session.imei,
           cookie: session.cookie,
@@ -514,6 +524,11 @@ export class ZaloBridge {
     if (isDuplicate) return;
 
     store.appendMessage(normalized);
+    this.stats.messages += 1;
+    this.stats.lastMessageAt = new Date().toISOString();
+    if (process.env.ZALO_DEBUG === "1") {
+      console.log(`[zalo-bridge] tin ${fromOld ? "cũ" : "mới"} ${conversationId} · ${normalized.kind}`);
+    }
     const conversation = store.touchConversation({
       accountId: account.id,
       threadId,
@@ -830,6 +845,7 @@ function syncErrorText(text) {
     [/listener is not started|listener not started/i, "Listener Zalo chưa sẵn sàng, thử lại sau vài giây."],
     [/stopped sending sync data/i, "Điện thoại ngừng gửi dữ liệu đồng bộ — giữ Zalo mở và thử lại."],
     [/cipher/i, "Chưa nhận được khoá mã hoá từ Zalo, thử lại sau vài giây."],
+    [/cannot decompress zstd|fzstd/i, "Máy chủ thiếu bộ giải nén zstd (fzstd). Chạy npm install trong apps/zalo-bridge hoặc nâng Node lên 22.15+."],
   ];
   for (const [pattern, message] of rules) if (pattern.test(value)) return message;
   return value;

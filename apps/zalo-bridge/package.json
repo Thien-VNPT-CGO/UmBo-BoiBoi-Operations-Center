@@ -9,6 +9,7 @@
     "check": "node --check src/server.mjs && node --check src/zalo.mjs"
   },
   "dependencies": {
+    "fzstd": "^0.1.1",
     "zca-js": "^2.4.0"
   },
   "engines": {

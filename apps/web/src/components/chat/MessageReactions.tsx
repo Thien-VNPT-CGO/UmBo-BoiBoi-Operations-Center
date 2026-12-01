@@ -50,21 +50,13 @@ export function MessageReactions({
     [onToggleReaction],
   );
 
-  const summary = grouped.map((g) => `${g.emoji} (${g.users.length})`).join(" · ");
-
   return (
     <div className="flex items-center gap-1 px-1">
       {grouped.map((g) => (
         <button
           key={g.emoji}
-          onClick={() => {
-            if (g.me) {
-              // Bỏ reaction của chính mình
-              onToggleReaction(g.emoji);
-            } else {
-              onToggleReaction(g.emoji);
-            }
-          }}
+          onClick={() => onToggleReaction(g.emoji)}
+          title={g.users.map((u) => u.name).join(", ")}
           className={cn(
             "flex items-center gap-1 rounded-full px-2 py-0.5 text-[0.64rem] transition-colors border",
             g.me
@@ -76,7 +68,6 @@ export function MessageReactions({
           {g.users.length > 1 && (
             <span className="text-[0.58rem] font-medium">{g.users.length}</span>
           )}
-          {!g.me && g.users.length > 0 && <span className="text-[0.52rem] text-muted">{g.users.map((u) => u.name).join(", ")}</span>}
         </button>
       ))}
       {selfCanReact && (
@@ -91,9 +82,6 @@ export function MessageReactions({
           </button>
           <EmojiPicker open={pickerOpen} onClose={() => setPickerOpen(false)} onSelect={handleAdd} />
         </div>
-      )}
-      {grouped.length > 0 && (
-        <span className="text-[0.58rem] text-muted ml-1">{summary}</span>
       )}
     </div>
   );

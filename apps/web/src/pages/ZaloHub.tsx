@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle, ArrowLeft, CalendarClock, CheckCircle2, Clock, Copy, Download,
   ExternalLink, FileText, History, Image as ImageIcon, Inbox, Link2, Loader2, LogOut, MapPin, MessageCircleMore,
-  Mic, Pencil, Phone, Plus, QrCode, Radio, RefreshCw, Reply, Search, Send, ShieldAlert, Smartphone,
+  Mic, MoreHorizontal, Pencil, Phone, Plus, QrCode, Radio, RefreshCw, Reply, Search, Send, ShieldAlert, Smartphone,
   Smile, Sticker, Trash2, UserCheck, Users, Video, Wifi, WifiOff, X,
 } from "lucide-react";
 import { PageHeader } from "../components/layout";
@@ -626,10 +626,10 @@ export default function ZaloHub() {
     insertAtCursor(`[${stickerId}]`);
   };
 
-  const handleToggleReaction = (emoji: string) => {
+  const handleToggleReaction = (messageId: string, emoji: string) => {
     if (!selected) return;
     setReactionsByMessage((prev) => {
-      const current = prev[selected.id] ?? [];
+      const current = prev[messageId] ?? [];
       const meIndex = current.findIndex((r) => r.userId === currentUser.id && r.emoji === emoji);
       let next: ZaloReaction[];
       if (meIndex >= 0) {
@@ -639,7 +639,7 @@ export default function ZaloHub() {
           ...current,
           {
             id: "r-" + Date.now() + "-" + Math.random().toString(36).slice(2),
-            messageId: selected.id,
+            messageId,
             userId: currentUser.id,
             userName: currentUser.name,
             emoji,
@@ -647,7 +647,7 @@ export default function ZaloHub() {
           },
         ];
       }
-      return { ...prev, [selected.id]: next };
+      return { ...prev, [messageId]: next };
     });
   };
 
@@ -1032,21 +1032,34 @@ export default function ZaloHub() {
                               compact={Boolean(sameSender && !showDay)}
                               threadType={selected.threadType}
                               conversationName={selected.name}
+                              actions={
+                                <>
+                                  <button className="zw-msg-action" title="Trả lời" onClick={() => handleReplyTo(message)}>
+                                    <Reply size={13} />
+                                  </button>
+                                  <QuickReactions onPick={(emoji) => handleToggleReaction(message.id, emoji)} />
+                                  <button className="zw-msg-action" title="Tuỳ chọn khác" onClick={(e) => openContextMenu(e, message)}>
+                                    <MoreHorizontal size={14} />
+                                  </button>
+                                </>
+                              }
                             />
                             <div className="zw-msg-foot flex items-center justify-between">
-                              <MessageReactions
-                                messageId={message.id}
-                                reactions={messageReactions}
-                                currentUserId={currentUser.id}
-                                currentUserName={currentUser.name}
-                                onToggleReaction={handleToggleReaction}
-                                selfCanReact={true}
-                              />
+                              {messageReactions.length > 0 && (
+                                <MessageReactions
+                                  messageId={message.id}
+                                  reactions={messageReactions}
+                                  currentUserId={currentUser.id}
+                                  currentUserName={currentUser.name}
+                                  onToggleReaction={(emoji) => handleToggleReaction(message.id, emoji)}
+                                  selfCanReact={false}
+                                />
+                              )}
                               {isSelf && status === "read" && hasSeen && (
-                                <span className="zw-seen">✓ Đã xem</span>
+                                <span className="zw-seen">Đã xem</span>
                               )}
                               {isSelf && status === "sent" && !hasSeen && (
-                                <span className="zw-seen" style={{ color: "var(--zw-muted)" }}>✓ Đã gửi</span>
+                                <span className="zw-seen" style={{ color: "var(--zw-muted)" }}>Đã gửi</span>
                               )}
                             </div>
                           </div>
@@ -1577,10 +1590,35 @@ function AssignmentPill({ conversationId, assignment, canAssign, onRemove }: {
   );
 }
 
-function MessageBubble({ message, compact, threadType, conversationName }: {
-  message: ZaloMessage; compact: boolean; threadType: "user" | "group"; conversationName: string;
+const QUICK_REACTIONS = ["👍", "❤️", "😆", "😮", "😢", "😡"];
+
+/** Thanh cảm xúc nhanh hiện khi rê chuột lên tin nhắn (giống Zalo Web). */
+function QuickReactions({ onPick }: { onPick: (emoji: string) => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <span className="relative inline-flex">
+      <button className="zw-msg-action" title="Thêm cảm xúc" onClick={() => setOpen((v) => !v)}>
+        <Smile size={13} />
+      </button>
+      {open && (
+        <span className="zw-quick-react">
+          {QUICK_REACTIONS.map((emoji) => (
+            <button key={emoji} onClick={() => { onPick(emoji); setOpen(false); }}>{emoji}</button>
+          ))}
+        </span>
+      )}
+    </span>
+  );
+}
+
+function MessageBubble({ message, compact, threadType, conversationName, actions }: {
+  message: ZaloMessage; compact: boolean; threadType: "user" | "group"; conversationName: string; actions?: React.ReactNode;
 }) {
   const self = message.isSelf;
+  const mediaOnly = message.kind !== "system"
+    && !message.text
+    && message.attachments.length > 0
+    && message.attachments.every((a) => a.kind === "image" || a.kind === "video" || a.kind === "sticker");
   return (
     <div className={cn("zw-msg flex items-end", self ? "is-self justify-end" : "justify-start", compact && "is-compact")}>
       {!self && (
@@ -1588,11 +1626,12 @@ function MessageBubble({ message, compact, threadType, conversationName }: {
           {initials(message.senderName || "?")}
         </span>
       )}
+      {self && actions && <div className="zw-msg-actions flex items-center">{actions}</div>}
       <div className="zw-msg-body flex flex-col">
         {!self && threadType === "group" && !compact && (
           <p className="zw-sender">{message.senderName && message.senderName !== "Bạn" ? message.senderName : conversationName}</p>
         )}
-        <div className="zw-bubble">
+        <div className={cn("zw-bubble", mediaOnly && "is-media")}>
           {message.quote && (
             <div className="zw-quote">
               <p className="zw-quote-name"><Reply size={10} className="inline" /> {message.quote.senderName || "Trích dẫn"}</p>
@@ -1619,6 +1658,7 @@ function MessageBubble({ message, compact, threadType, conversationName }: {
           <p className="zw-bubble-time">{fmtTime(message.at)}</p>
         </div>
       </div>
+      {!self && actions && <div className="zw-msg-actions flex items-center">{actions}</div>}
     </div>
   );
 }

@@ -293,7 +293,7 @@ const TAG_LABELS: Record<string, string> = {
   GOOGLE: "Google", SHOPEE: "Shopee", LAZADA: "Lazada",
   PUBLISHED_DOC: "Đã phát hành", DRAFT: "Nháp", REVIEW_DOC: "Chờ duyệt",
   "AI Chat": "Hội thoại AI", Website: "Website", Haravan: "Haravan", "Điện thoại": "Điện thoại",
-  LIVE: "Trực tiếp", SANDBOX: "Hộp cát", MOCK: "Giả lập", UNVERIFIED: "Chưa xác minh",
+  LIVE: "Trực tiếp", UNVERIFIED: "Chưa xác minh",
   DEGRADED: "Suy giảm", DISCONNECTED: "Mất kết nối",
   Menu: "Thực đơn", Script: "Kịch bản", Runbook: "Sổ tay vận hành", Guide: "Hướng dẫn", FAQ: "Hỏi đáp",
   INCREMENTAL: "Tăng dần", FULL_SNAPSHOT: "Ảnh chụp toàn bộ", PG_BASEBACKUP: "Sao lưu gốc PostgreSQL",
@@ -420,12 +420,10 @@ export const severityTone = (s: Severity): ToneKey =>
   s === "P0" ? "danger" : s === "P1" ? "danger" : s === "P2" ? "warn" : "info";
 
 export const envTone = (env: Env): ToneKey =>
-  env === "LIVE" ? "ok" : env === "SANDBOX" ? "info" : env === "DEGRADED" ? "warn" : env === "DISCONNECTED" || env === "UNVERIFIED" ? "danger" : "slate";
+  env === "LIVE" ? "ok" : env === "DEGRADED" ? "warn" : env === "DISCONNECTED" || env === "UNVERIFIED" ? "danger" : "slate";
 
 export const envLabel: Record<Env, string> = {
   LIVE: "Trực tiếp",
-  SANDBOX: "Hộp cát",
-  MOCK: "Giả lập",
   DEGRADED: "Suy giảm",
   DISCONNECTED: "Mất kết nối",
   UNVERIFIED: "Chưa xác minh",

@@ -1,12 +1,12 @@
 /**
- * Phân quyền theo vai trò (RBAC) cho bản mô phỏng.
+ * Phân quyền theo vai trò (RBAC).
  *
  * - Mỗi vai trò có danh sách phân hệ được xem và danh sách quyền thao tác.
  * - Quyền thao tác được kiểm tra ở giao diện trước khi gọi hành động.
  * - Phạm vi dòng (chi nhánh) và mức duyệt tối đa được ghi kèm để hiển thị.
  *
- * Đây là lớp mô phỏng phía trình duyệt. Trong hệ thống thật, backend phải
- * kiểm tra lại cùng một ma trận quyền cho mọi API/socket — không tin client.
+ * Ma trận quyền chạy phía trình duyệt. Khi có backend, máy chủ phải kiểm tra
+ * lại cùng một ma trận cho mọi API/socket — không tin client.
  */
 
 import type { Grants } from "./types";

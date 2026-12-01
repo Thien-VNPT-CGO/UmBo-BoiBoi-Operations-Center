@@ -148,7 +148,7 @@ Ngoài ra: `/` là **App Launcher** (lưới 32 module + trạng thái môi trư
 - **Nhập & điều chuyển (M30)**: dán bảng/CSV/Excel/OCR → alias theo chi nhánh → kiểm tra số lượng → tạo **phiếu nháp** Haravan (điều chuyển hoặc điều chỉnh tăng), không tự nhận hàng.
 - **Zalo QR · Nhập & điều chuyển (M31)**: quét QR/link nhóm Zalo để gán nhóm ↔ chi nhánh, nhận tin qua webhook Zalo Bot/OA chính thức hoặc dán tay, đọc bảng, ánh xạ, chống trùng và tự tạo phiếu nháp khi đạt chính sách — ngoài ngưỡng hoặc lỗi chặn thì dừng ở **Cần duyệt**. Không đăng nhập/lưu phiên Zalo cá nhân.
 - **Quản lý Tổng hợp Zalo (M32)**: gộp mọi tài khoản Zalo cá nhân vào **một hộp thư duy nhất**, khung chat theo bố cục Zalo (bong bóng, trích dẫn, ảnh/video/tệp/nhãn dán/vị trí), phân quyền **Admin → Quản lý kênh → Nhân viên chat**, phân công hội thoại và xếp ca làm theo kênh. Tin nhắn là dữ liệu thật từ cầu nối cục bộ `apps/zalo-bridge` (zca-js); web không giữ cookie, không dựng tin mẫu.
-- **Mô phỏng thời gian thực**: sự kiện đơn/SLA/chuỗi lạnh/duyệt mỗi ~11 giây, toast + notification + activity feed + audit.
+- **Đồng bộ thời gian thực**: đơn mới, tồn kho và vận đơn cập nhật qua SSE + webhook Haravan, kèm toast, notification, activity feed và audit — không có bộ sinh sự kiện giả lập.
 
 ---
 
@@ -165,13 +165,10 @@ apps/web/
     App.tsx         # router 32 module, Guard + DataGate
     main.tsx
     index.css       # design tokens, light/dark, animation
-  legacy/           # trang/dữ liệu mẫu cũ, KHÔNG nằm trong bundle
-    pages/          # màn hình nghiệp vụ chờ bộ nối thật (không import vào src)
-    data/           # dataset mẫu cũ, chỉ để tham chiếu khi dựng lại màn hình
 apps/zalo-bridge/   # Cầu nối Zalo cá nhân cục bộ (zca-js): QR login, SSE, lưu phiên trong .data
 ```
 
-`legacy/` nằm ngoài `src` nên không được TypeScript compile và không vào bundle. Khi một bộ nối thật được thêm, màn hình tương ứng có thể dựng lại từ đây rồi thay nguồn dữ liệu mẫu bằng nguồn thật.
+Không còn thư mục dữ liệu mẫu: mọi màn hình chỉ đọc từ bộ nối thật (Haravan, Zalo bridge) hoặc hiển thị trạng thái khóa khi chưa có nguồn.
 
 ---
 
@@ -195,7 +192,7 @@ apps/zalo-bridge/   # Cầu nối Zalo cá nhân cục bộ (zca-js): QR login, 
 - **M31 · endpoint webhook**: `GET /api/zalo/status` trả JSON trạng thái (không lộ token); `POST /api/zalo/webhook` trả `503` khi chưa có secret, `401` khi sai chữ ký, `200` khi đúng chữ ký kèm chống trùng (`duplicate: true` ở lần gửi thứ hai); `GET /api/zalo/events` trả đúng tin đã nhận.
 - **Smoke test route** bằng Chrome DevTools Protocol: các phân hệ có nguồn thật mở được, phân hệ chưa có bộ nối hiển thị màn hình khóa, không còn chuỗi dữ liệu tự tạo trên giao diện.
 - **Cửa sổ cập nhật:** mở cửa sổ M02 · Đồng bộ Haravan → banner + nút khóa đúng phạm vi, M01/M13/M28 không đổi; hết giờ hoặc kết thúc sớm → tự mở lại.
-- **Dữ liệu thật:** 2 cửa hàng Haravan kết nối, nạp 100 đơn/100 khách/8 SKU mẫu trong lần kiểm thử; M01/M02/M28 tự mở sau khi đồng bộ.
+- **Dữ liệu thật:** 2 cửa hàng Haravan kết nối; đơn/khách/SKU hiển thị đúng bằng dữ liệu đồng bộ thật từ Haravan (không có bộ dữ liệu mẫu đi kèm); M01/M02/M28 tự mở sau khi đồng bộ.
 - **Webhook:** chữ ký sai/thiếu → `401`; secret đã cấu hình ở máy chủ, chờ đăng ký webhook trong Haravan Admin.
 - **Code splitting:** `react`, `motion`, `icons` tách chunk riêng; M31 lazy-load chunk riêng ~209 kB, M32 ~54 kB (index ~616 kB / 163 kB gzip).
 - **M32 · cầu nối Zalo:** `npm install && npm start` trong `apps/zalo-bridge` → `GET /health` trả `ok: true`; `POST /accounts/login` trả mã QR thật; build web TypeScript strict PASS.

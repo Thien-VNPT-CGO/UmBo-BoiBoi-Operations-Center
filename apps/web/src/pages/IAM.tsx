@@ -226,7 +226,7 @@ export default function IAM() {
           <>
             <ToneChip label={`${currentUser.role}`} tone={roleDef(currentUser.role).sensitive ? "warn" : "brand"} dot />
             <ToneChip
-              label={totpStatus(currentUser.id).enrolled ? "2FA đã đăng ký" : currentUser.mfa ? "2FA (demo)" : "2FA tắt"}
+              label={totpStatus(currentUser.id).enrolled ? "2FA đã đăng ký" : currentUser.mfa ? "Chưa đăng ký 2FA" : "2FA tắt"}
               tone={totpStatus(currentUser.id).enrolled ? "ok" : currentUser.mfa ? "warn" : "danger"}
             />
             <ToneChip label="Quyền tối thiểu" tone="info" />
@@ -268,17 +268,6 @@ export default function IAM() {
             Bạn đang xem ở chế độ chỉ đọc vì vai trò <strong>{currentUser.role}</strong> không có quyền <strong>“{PERMISSION_LABELS["iam.manage"]}”</strong>.
             Các nút cấp tài khoản, đổi vai trò, bật/tắt MFA và khóa tài khoản sẽ bị từ chối và ghi nhật ký.
           </p>
-          {state.users.some((u) => u.role === "Quản trị hệ thống" && u.status === "ACTIVE" && u.mfa) && (
-            <button
-              className="btn btn-sm shrink-0"
-              onClick={() => {
-                const admin = state.users.find((u) => u.role === "Quản trị hệ thống" && u.status === "ACTIVE" && u.mfa);
-                if (admin) dispatch({ type: "SET_CURRENT_USER", id: admin.id });
-              }}
-            >
-              <ShieldCheck size={12} /> Dùng thử với Quản trị hệ thống
-            </button>
-          )}
         </div>
       )}
 
@@ -385,7 +374,7 @@ export default function IAM() {
                                   <ShieldCheck size={9} /> TOTP đã đăng ký
                                 </span>
                               ) : (
-                                <span className="inline-flex items-center gap-1 whitespace-nowrap text-[0.58rem] font-medium text-warn" title="Chưa đăng ký ứng dụng xác thực — đang dùng mã demo">
+                                <span className="inline-flex items-center gap-1 whitespace-nowrap text-[0.58rem] font-medium text-warn" title="Chưa đăng ký ứng dụng xác thực — sẽ được yêu cầu đăng ký ở lần đăng nhập tiếp theo">
                                   <Smartphone size={9} /> Chưa đăng ký
                                 </span>
                               )

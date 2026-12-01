@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Check, CheckCircle2, Copy, KeyRound, Loader2, Lock, QrCode, RefreshCw,
-  ShieldAlert, ShieldCheck, Smartphone, Sparkles, Timer, TriangleAlert,
+  ShieldAlert, ShieldCheck, Smartphone, Timer, TriangleAlert,
 } from "lucide-react";
 import { Modal, Tabs } from "./ui";
 import { PasswordStrength } from "./PasswordStrength";
@@ -256,7 +256,7 @@ function ConfirmAction({
 
 function TwoFactorPane() {
   const { currentUser } = useApp();
-  const { totpStatus, newTotpSecret, currentTotpCode, enableTotp } = useAuth();
+  const { totpStatus, newTotpSecret, enableTotp } = useAuth();
   const status = totpStatus(currentUser.id);
   const sensitive = roleDef(currentUser.role).sensitive;
 
@@ -438,14 +438,7 @@ function TwoFactorPane() {
             className="h-11 w-full rounded-lg border border-line-strong bg-surface-2 text-center font-display text-lg font-semibold tracking-[0.4em] text-ink outline-none transition focus:border-brand focus:ring-4 focus:ring-[var(--ring)]"
           />
           <div className="mt-1 flex items-center justify-between gap-2">
-            <span className="text-[0.62rem] text-muted">Bản demo: lấy mã hiện tại của khóa trên</span>
-            <button
-              type="button"
-              className="inline-flex items-center gap-1 text-[0.64rem] font-semibold text-brand hover:underline"
-              onClick={() => { void currentTotpCode(secret).then((value) => { setCode(value); setError(null); }); }}
-            >
-              <Sparkles size={11} /> Điền mã demo
-            </button>
+            <span className="text-[0.62rem] text-muted">Mã đổi mỗi 30 giây trên ứng dụng xác thực của bạn.</span>
           </div>
         </div>
 

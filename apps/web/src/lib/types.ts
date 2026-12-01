@@ -1,8 +1,8 @@
-/* Domain contracts — dùng chung cho toàn hệ thống (MOCK layer) */
+/* Domain contracts — dùng chung cho toàn hệ thống */
 
 import type { Permission } from "./rbac";
 
-export type Env = "LIVE" | "SANDBOX" | "MOCK" | "DEGRADED" | "DISCONNECTED" | "UNVERIFIED";
+export type Env = "LIVE" | "DEGRADED" | "DISCONNECTED" | "UNVERIFIED";
 export type Group = "exec" | "commerce" | "ops" | "admin" | "system";
 /** Hai thương hiệu vận hành song song trong cùng Operations Center. */
 export type Brand = "UMBO" | "BOIBOI";

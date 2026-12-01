@@ -272,7 +272,7 @@ function initialState(): AppState {
   // phiên hợp lệ, và bỏ qua tham số ?user= để không vượt qua đăng nhập.
   const hasSession =
     typeof localStorage !== "undefined" &&
-    (!!localStorage.getItem("umbo-session-v1") || !!sessionStorage.getItem("umbo-session-v1"));
+    (!!localStorage.getItem("umbo-session-v2") || !!sessionStorage.getItem("umbo-session-v2"));
   const storedUser = hasSession ? localStorage.getItem("umbo-user") : null;
   const users = loadUsers();
   const requested = storedUser ?? BOOTSTRAP_ADMIN.id;

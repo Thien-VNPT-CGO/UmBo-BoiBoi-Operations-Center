@@ -5,15 +5,15 @@ import {
   Activity, AlertCircle, ArrowLeft, ArrowRight, AtSign, BadgeCheck, Bot, Building2,
   Check, CheckCircle2, ChevronRight, CircleHelp, Clock, Copy, Eye, EyeOff, Fingerprint,
   Headphones, Info, KeyRound, Loader2, Lock, LogOut, Mail, MessageSquare, Moon,
-  RefreshCw, ShieldAlert, ShieldCheck, Smartphone, Sparkles, Sun, Zap,
+  ShieldAlert, ShieldCheck, Smartphone, Sun, Zap,
 } from "lucide-react";
 import { useApp } from "../store/AppStore";
 import { useAuth } from "../store/AuthStore";
 import { PasswordStrength } from "../components/PasswordStrength";
 import {
-  DEFAULT_ADMIN_EMAIL, DEFAULT_ADMIN_PASSWORD, OTP_RESEND_SECONDS, OTP_TTL_MS,
-  PASSWORD_MIN_LENGTH,
+  DEFAULT_ADMIN_EMAIL,
 } from "../lib/auth";
+import { formatSecret, otpauthUri, TOTP_PERIOD } from "../lib/totp";
 import { cn } from "../lib/utils";
 
 /* ------------------------------------------------------------------ */
@@ -80,37 +80,6 @@ function FormAlert({ tone = "danger", children }: { tone?: "danger" | "warn" | "
     >
       <Icon size={14} className="mt-0.5 shrink-0" />
       <div className="min-w-0">{children}</div>
-    </div>
-  );
-}
-
-function DemoCode({ code, label }: { code: string; label: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <div className="rounded-xl border border-brand/25 bg-brand-soft/60 px-3 py-2.5">
-      <div className="flex items-center gap-1.5 text-[0.62rem] font-semibold uppercase tracking-wide text-brand-deep">
-        <Sparkles size={11} /> {label}
-      </div>
-      <div className="mt-1 flex items-center gap-2">
-        <code className="font-display text-[1.15rem] font-bold tracking-[0.32em] text-ink tabular">{code}</code>
-        <button
-          type="button"
-          className="btn btn-ghost btn-icon btn-sm ml-auto"
-          title="Sao chép mã"
-          aria-label="Sao chép mã"
-          onClick={() => {
-            void copyText(code).then((ok) => {
-              setCopied(ok);
-              window.setTimeout(() => setCopied(false), 1800);
-            });
-          }}
-        >
-          {copied ? <Check size={13} className="text-ok" /> : <Copy size={13} />}
-        </button>
-      </div>
-      <p className="mt-1 text-[0.6rem] leading-snug text-muted">
-        Bản chạy thử hiển thị mã tại đây thay vì gửi email/ứng dụng xác thực.
-      </p>
     </div>
   );
 }
@@ -408,6 +377,89 @@ function BrandPanel() {
 }
 
 /* ------------------------------------------------------------------ */
+/*  Thiết lập lần đầu                                                  */
+/* ------------------------------------------------------------------ */
+
+function SetupView() {
+  const { bootstrapEmail, completeSetup } = useAuth();
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    if (password !== confirm) {
+      setError("Mật khẩu xác nhận không khớp.");
+      return;
+    }
+    setBusy(true);
+    const result = await completeSetup(password);
+    setBusy(false);
+    if (!result.ok) setError(result.error ?? "Không thể khởi tạo tài khoản quản trị.");
+  };
+
+  return (
+    <div className="p-6 sm:p-7">
+      <div className="mb-5 flex items-center justify-between gap-2">
+        <span className="text-[0.62rem] font-medium uppercase tracking-[0.14em] text-muted">Khởi tạo hệ thống</span>
+        <span className="chip ml-auto" style={{ background: "var(--warn-soft)", color: "var(--warn)" }}>
+          <ShieldAlert size={11} /> Lần chạy đầu
+        </span>
+      </div>
+
+      <ViewHeading
+        icon={ShieldCheck}
+        tone="violet"
+        title="Đặt mật khẩu quản trị"
+        subtitle={
+          <>
+            Hệ thống chưa có mật khẩu cho tài khoản gốc{" "}
+            <strong className="font-semibold text-ink-2">{bootstrapEmail || DEFAULT_ADMIN_EMAIL}</strong>. Tự đặt mật khẩu
+            riêng ngay bây giờ — không có mật khẩu mặc định nào được gieo sẵn.
+          </>
+        }
+      />
+
+      <form className="mt-6 space-y-4" onSubmit={(event) => void submit(event)} noValidate>
+        <Field id="setup-password" label="Mật khẩu quản trị" icon={Lock}>
+          <PasswordInput
+            id="setup-password"
+            value={password}
+            onChange={(next) => { setPassword(next); setError(null); }}
+            placeholder="Tối thiểu 8 ký tự, có hoa/thường/số/ký tự đặc biệt"
+            autoComplete="new-password"
+            autoFocus
+            disabled={busy}
+          />
+        </Field>
+        <PasswordStrength value={password} />
+        <Field id="setup-confirm" label="Xác nhận mật khẩu" icon={Lock}>
+          <PasswordInput
+            id="setup-confirm"
+            value={confirm}
+            onChange={(next) => { setConfirm(next); setError(null); }}
+            placeholder="Nhập lại mật khẩu"
+            autoComplete="new-password"
+            disabled={busy}
+          />
+        </Field>
+
+        {error && <FormAlert>{error}</FormAlert>}
+
+        <SubmitButton busy={busy}>Lưu &amp; tiếp tục</SubmitButton>
+      </form>
+
+      <p className="mt-4 flex items-start gap-1.5 text-[0.62rem] leading-relaxed text-muted">
+        <ShieldCheck size={12} className="mt-0.5 shrink-0 text-brand" />
+        Sau bước này, lần đăng nhập đầu tiên sẽ yêu cầu đăng ký ứng dụng xác thực (2FA) trước khi vào hệ thống.
+      </p>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /*  Đăng nhập                                                          */
 /* ------------------------------------------------------------------ */
 
@@ -530,27 +582,6 @@ function SignInView({ onForgot }: { onForgot: () => void }) {
         <SubmitButton busy={busy}>Đăng nhập</SubmitButton>
       </form>
 
-      <div className="mt-5 rounded-xl border border-dashed border-line-strong bg-surface-2 px-3 py-2.5">
-        <div className="flex items-center gap-1.5 text-[0.6rem] font-semibold uppercase tracking-[0.1em] text-muted">
-          <Sparkles size={11} className="text-brand" /> Môi trường dùng thử
-        </div>
-        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[0.68rem] text-ink-2">
-          <code className="rounded-md bg-surface-3 px-1.5 py-0.5 font-mono text-[0.64rem]">{DEFAULT_ADMIN_EMAIL}</code>
-          <span className="text-muted">/</span>
-          <code className="rounded-md bg-surface-3 px-1.5 py-0.5 font-mono text-[0.64rem]">{DEFAULT_ADMIN_PASSWORD}</code>
-          <button
-            type="button"
-            onClick={() => { setEmail(DEFAULT_ADMIN_EMAIL); setPassword(DEFAULT_ADMIN_PASSWORD); setError(null); }}
-            className="ml-auto inline-flex items-center gap-1 text-[0.66rem] font-semibold text-brand hover:underline"
-          >
-            <KeyRound size={11} /> Điền nhanh
-          </button>
-        </div>
-        <p className="mt-1.5 text-[0.6rem] leading-snug text-muted">
-          Tài khoản quản trị bật MFA — mã xác thực 6 số sẽ hiển thị ở bước tiếp theo.
-        </p>
-      </div>
-
       <p className="mt-4 flex items-center justify-center gap-1 text-center text-[0.62rem] leading-snug text-muted">
         <Lock size={10} className="shrink-0" />
         Không chia sẻ tài khoản. Phiên đăng nhập sẽ tự khóa khi đổi thiết bị.
@@ -563,29 +594,177 @@ function SignInView({ onForgot }: { onForgot: () => void }) {
 /*  MFA                                                                */
 /* ------------------------------------------------------------------ */
 
-function MfaView() {
-  const { pendingMfa, mfaAttempts, verifyMfa, resendMfa, cancelMfa } = useAuth();
+function MfaEnrollView() {
+  const { pendingMfa, mfaAttempts, verifyMfa, cancelMfa } = useAuth();
   const { state } = useApp();
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [cooldown, setCooldown] = useState(0);
+  const [qr, setQr] = useState<string | null>(null);
+  const [copied, setCopied] = useState<"secret" | "backup" | null>(null);
+  const now = useNow(!!pendingMfa);
+
+  const user = pendingMfa ? state.users.find((item) => item.id === pendingMfa.userId) : undefined;
+  const secret = pendingMfa?.secret ?? "";
+  const email = user?.email ?? DEFAULT_ADMIN_EMAIL;
+  const backupCodes = pendingMfa?.backupCodes ?? [];
+
+  useEffect(() => {
+    if (!secret) {
+      setQr(null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const { default: QRCode } = await import("qrcode");
+        const url = await QRCode.toDataURL(otpauthUri(secret, email), {
+          margin: 1,
+          width: 320,
+          errorCorrectionLevel: "M",
+          color: { dark: "#1b0911", light: "#ffffff" },
+        });
+        if (!cancelled) setQr(url);
+      } catch {
+        if (!cancelled) setQr(null);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [secret, email]);
+
+  if (!pendingMfa) return null;
+  const remaining = pendingMfa.expiresAt - now;
+  const digits = code.replace(/\D/g, "");
+  const ready = digits.length === 6;
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy || !ready) return;
+    setBusy(true);
+    const result = await verifyMfa(digits);
+    setBusy(false);
+    if (!result.ok) setError(result.error ?? "Mã xác thực không hợp lệ.");
+  };
+
+  return (
+    <div className="p-6 sm:p-7">
+      <div className="flex items-center justify-between gap-2">
+        <BackButton onClick={cancelMfa}>Đăng nhập tài khoản khác</BackButton>
+        <span className="chip" style={{ background: "var(--warn-soft)", color: "var(--warn)" }}>Bắt buộc 2FA</span>
+      </div>
+
+      <div className="mt-5">
+        <ViewHeading
+          icon={ShieldCheck}
+          tone="violet"
+          eyebrow="Thiết lập lần đầu"
+          title="Đăng ký xác thực hai lớp"
+          subtitle={
+            <>
+              Tài khoản <strong className="font-semibold text-ink-2">{user?.name ?? email}</strong> bắt buộc dùng 2FA.
+              Quét mã QR bằng ứng dụng xác thực để hoàn tất đăng nhập.
+            </>
+          }
+        />
+      </div>
+
+      <form className="mt-6 space-y-4" onSubmit={(event) => void submit(event)}>
+        <div className="flex flex-col gap-3 rounded-xl border border-line bg-surface-2 p-3 sm:flex-row">
+          <div className="mx-auto grid h-[132px] w-[132px] shrink-0 place-items-center rounded-lg bg-white p-1.5 shadow-sm">
+            {qr ? (
+              <img src={qr} alt="Mã QR đăng ký xác thực hai lớp" className="h-full w-full" />
+            ) : (
+              <Loader2 size={20} className="animate-spin text-muted" />
+            )}
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="text-[0.62rem] font-semibold uppercase tracking-wide text-muted">Không quét được mã?</p>
+            <p className="mt-1 text-[0.68rem] leading-relaxed text-muted">Nhập khóa thủ công vào ứng dụng xác thực:</p>
+            <div className="mt-1.5 flex items-center gap-1.5">
+              <code className="min-w-0 flex-1 truncate rounded-md border border-line bg-surface px-2 py-1 font-mono text-[0.68rem] tracking-wider text-ink">
+                {formatSecret(secret)}
+              </code>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm shrink-0"
+                onClick={() => {
+                  void copyText(secret).then((ok) => {
+                    setCopied(ok ? "secret" : null);
+                    window.setTimeout(() => setCopied(null), 1600);
+                  });
+                }}
+              >
+                {copied === "secret" ? <Check size={12} className="text-ok" /> : <Copy size={12} />}
+              </button>
+            </div>
+            <p className="mt-1.5 flex items-center gap-1 text-[0.62rem] text-muted">
+              <Clock size={11} /> Mã đổi mỗi {TOTP_PERIOD} giây · thuật toán SHA1
+            </p>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-warn/25 bg-warn-soft/60 px-3 py-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[0.62rem] font-semibold uppercase tracking-wide text-warn">Mã dự phòng — lưu ngay</p>
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 text-[0.64rem] font-semibold text-brand hover:underline"
+              onClick={() => {
+                void copyText(backupCodes.join("\n")).then((ok) => {
+                  setCopied(ok ? "backup" : null);
+                  window.setTimeout(() => setCopied(null), 1600);
+                });
+              }}
+            >
+              {copied === "backup" ? <Check size={11} className="text-ok" /> : <Copy size={11} />} Sao chép tất cả
+            </button>
+          </div>
+          <div className="mt-1.5 grid grid-cols-2 gap-1 sm:grid-cols-4">
+            {backupCodes.map((item) => (
+              <code key={item} className="rounded-md bg-surface px-1.5 py-1 text-center font-mono text-[0.66rem] text-ink-2">{item}</code>
+            ))}
+          </div>
+          <p className="mt-1.5 text-[0.6rem] leading-snug text-muted">
+            Mỗi mã dùng một lần. Cất ở nơi an toàn; đây là cách duy nhất vào hệ thống nếu mất điện thoại.
+          </p>
+        </div>
+
+        <div>
+          <label htmlFor="mfa-enroll-code" className="mb-1.5 block text-[0.7rem] font-semibold text-ink-2">Mã 6 số từ ứng dụng xác thực</label>
+          <OtpInput value={code} onChange={(next) => { setCode(next); setError(null); }} disabled={busy} autoFocus />
+        </div>
+
+        {error && <FormAlert>{error}</FormAlert>}
+        {mfaAttempts > 0 && !error && <FormAlert tone="warn">Đã nhập sai {mfaAttempts} lần. Tối đa 5 lần.</FormAlert>}
+
+        <SubmitButton busy={busy}>Xác nhận &amp; vào hệ thống</SubmitButton>
+      </form>
+
+      <p className="mt-4 flex items-start gap-1.5 text-[0.62rem] leading-relaxed text-muted">
+        <Clock size={12} className="mt-0.5 shrink-0 text-brand" />
+        Phiên thiết lập còn {formatClock(remaining)}. Hết hạn thì đăng nhập lại để tạo khóa mới.
+      </p>
+    </div>
+  );
+}
+
+function MfaView() {
+  const { pendingMfa, mfaAttempts, verifyMfa, cancelMfa } = useAuth();
+  const { state } = useApp();
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [backupMode, setBackupMode] = useState(false);
   const now = useNow(!!pendingMfa);
 
-  useEffect(() => {
-    if (cooldown <= 0) return;
-    const timer = window.setInterval(() => setCooldown((value) => Math.max(0, value - 1)), 1000);
-    return () => window.clearInterval(timer);
-  }, [cooldown]);
-
   if (!pendingMfa) return null;
+  if (pendingMfa.mode === "enroll") return <MfaEnrollView />;
+
   const user = state.users.find((item) => item.id === pendingMfa.userId);
-  const isTotp = pendingMfa.mode === "totp";
   const remaining = pendingMfa.expiresAt - now;
   const digits = code.replace(/\D/g, "");
   const backupChars = code.replace(/[^a-zA-Z0-9]/g, "");
-  const ready = isTotp && backupMode ? backupChars.length === 8 : digits.length === 6;
+  const ready = backupMode ? backupChars.length === 8 : digits.length === 6;
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -610,23 +789,16 @@ function MfaView() {
           eyebrow="Xác thực hai lớp"
           title="Xác nhận chính là bạn"
           subtitle={
-            isTotp ? (
-              backupMode ? (
-                <>
-                  Nhập một mã dự phòng đã lưu cho{" "}
-                  <strong className="font-semibold text-ink-2">{user?.name ?? "tài khoản của bạn"}</strong>. Mỗi mã chỉ
-                  dùng được một lần.
-                </>
-              ) : (
-                <>
-                  Mở ứng dụng xác thực trên điện thoại và nhập mã 6 số cho{" "}
-                  <strong className="font-semibold text-ink-2">{user?.name ?? "tài khoản của bạn"}</strong>.
-                </>
-              )
+            backupMode ? (
+              <>
+                Nhập một mã dự phòng đã lưu cho{" "}
+                <strong className="font-semibold text-ink-2">{user?.name ?? "tài khoản của bạn"}</strong>. Mỗi mã chỉ
+                dùng được một lần.
+              </>
             ) : (
               <>
-                Nhập mã 6 số dành cho <strong className="font-semibold text-ink-2">{user?.name ?? "tài khoản của bạn"}</strong>.
-                Mã có hiệu lực {formatClock(remaining)}.
+                Mở ứng dụng xác thực trên điện thoại và nhập mã 6 số cho{" "}
+                <strong className="font-semibold text-ink-2">{user?.name ?? "tài khoản của bạn"}</strong>.
               </>
             )
           }
@@ -656,295 +828,85 @@ function MfaView() {
           <OtpInput value={code} onChange={(next) => { setCode(next); setError(null); }} disabled={busy} autoFocus />
         )}
 
-        {isTotp ? (
-          <div className="flex items-center justify-between gap-2 text-[0.66rem] text-muted">
-            <span className="flex items-center gap-1">
-              <Smartphone size={11} /> Mã đổi mỗi 30 giây
-            </span>
-            <button
-              type="button"
-              onClick={() => { setBackupMode((value) => !value); setCode(""); setError(null); }}
-              className="inline-flex items-center gap-1 font-semibold text-brand transition-colors hover:text-brand-deep"
-            >
-              <KeyRound size={11} /> {backupMode ? "Dùng mã 6 số" : "Dùng mã dự phòng"}
-            </button>
-          </div>
-        ) : (
-          <div className="flex items-center justify-between gap-2 text-[0.66rem] text-muted">
-            <span className="flex items-center gap-1">
-              <Clock size={11} /> Hết hạn sau {formatClock(remaining)}
-            </span>
-            <button
-              type="button"
-              disabled={cooldown > 0}
-              onClick={() => {
-                resendMfa();
-                setCode("");
-                setError(null);
-                setCooldown(OTP_RESEND_SECONDS);
-              }}
-              className="inline-flex items-center gap-1 font-semibold text-brand transition-colors hover:text-brand-deep disabled:cursor-not-allowed disabled:text-muted"
-            >
-              <RefreshCw size={11} /> {cooldown > 0 ? `Gửi lại sau ${cooldown}s` : "Gửi lại mã"}
-            </button>
-          </div>
-        )}
+        <div className="flex items-center justify-between gap-2 text-[0.66rem] text-muted">
+          <span className="flex items-center gap-1">
+            <Smartphone size={11} /> Mã đổi mỗi 30 giây
+          </span>
+          <button
+            type="button"
+            onClick={() => { setBackupMode((value) => !value); setCode(""); setError(null); }}
+            className="inline-flex items-center gap-1 font-semibold text-brand transition-colors hover:text-brand-deep"
+          >
+            <KeyRound size={11} /> {backupMode ? "Dùng mã 6 số" : "Dùng mã dự phòng"}
+          </button>
+        </div>
 
         {error && <FormAlert>{error}</FormAlert>}
         {mfaAttempts > 0 && !error && <FormAlert tone="warn">Đã nhập sai {mfaAttempts} lần. Tối đa 5 lần cho mỗi mã.</FormAlert>}
 
-        {!isTotp && (
-          <>
-            <DemoCode code={pendingMfa.code ?? ""} label="Mã xác thực demo" />
-            <p className="rounded-lg border border-warn/25 bg-warn-soft px-2.5 py-2 text-[0.62rem] leading-relaxed text-warn">
-              Tài khoản chưa đăng ký ứng dụng xác thực nên đang dùng mã demo. Vào hệ thống rồi mở
-              <strong className="font-semibold"> Bảo mật tài khoản → Xác thực 2 lớp</strong> để bật TOTP thật.
-            </p>
-          </>
-        )}
-        <SubmitButton busy={busy}>Xác nhận & vào hệ thống</SubmitButton>
+        <SubmitButton busy={busy}>Xác nhận &amp; vào hệ thống</SubmitButton>
       </form>
 
       <p className="mt-4 flex items-start gap-1.5 text-[0.62rem] leading-relaxed text-muted">
         <ShieldCheck size={12} className="mt-0.5 shrink-0 text-brand" />
-        {isTotp
-          ? "Mất điện thoại? Dùng một mã dự phòng đã lưu, hoặc liên hệ quản trị để đặt lại 2FA."
-          : "Không nhận được mã? Liên hệ IT nội bộ hoặc dùng tài khoản khác. Không chụp màn hình mã xác thực."}
+        Mất điện thoại? Dùng một mã dự phòng đã lưu, hoặc liên hệ quản trị để đặt lại 2FA.
+        Phiên còn {formatClock(remaining)}.
       </p>
     </div>
   );
 }
 
 /* ------------------------------------------------------------------ */
-/*  Quên mật khẩu                                                      */
+/*  Khôi phục mật khẩu (không dùng mã hiển thị trên trình duyệt)        */
 /* ------------------------------------------------------------------ */
 
-type ForgotStep = "email" | "otp" | "password" | "done";
-
-function StepDots({ step }: { step: ForgotStep }) {
-  const order: ForgotStep[] = ["email", "otp", "password"];
-  const current = Math.max(0, order.indexOf(step));
-  return (
-    <div className="flex items-center gap-1.5">
-      {order.map((item, index) => (
-        <span key={item} className="flex items-center gap-1.5">
-          <span
-            className={cn(
-              "grid h-5 w-5 place-items-center rounded-full text-[0.56rem] font-bold transition-colors",
-              index < current ? "bg-ok text-white" : index === current ? "bg-brand text-white" : "bg-surface-3 text-muted",
-            )}
-          >
-            {index < current ? <Check size={10} /> : index + 1}
-          </span>
-          {index < order.length - 1 && (
-            <span className={cn("h-px w-5", index < current ? "bg-ok" : "bg-line-strong")} />
-          )}
-        </span>
-      ))}
-    </div>
-  );
-}
-
-function ForgotView({ onBack }: { onBack: () => void }) {
-  const { requestReset, verifyReset, completeReset, lastEmail } = useAuth();
-  const [step, setStep] = useState<ForgotStep>("email");
-  const [email, setEmail] = useState(lastEmail || DEFAULT_ADMIN_EMAIL);
-  const [otp, setOtp] = useState("");
-  const [token, setToken] = useState("");
-  const [password, setPassword] = useState("");
-  const [confirm, setConfirm] = useState("");
-  const [demoCode, setDemoCode] = useState("");
-  const [expiresAt, setExpiresAt] = useState(0);
-  const [cooldown, setCooldown] = useState(0);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const now = useNow(step === "otp");
-
-  useEffect(() => {
-    if (cooldown <= 0) return;
-    const timer = window.setInterval(() => setCooldown((value) => Math.max(0, value - 1)), 1000);
-    return () => window.clearInterval(timer);
-  }, [cooldown]);
-
-  const sendCode = async () => {
-    setError(null);
-    const result = await requestReset(email);
-    if (!result.ok) {
-      setError(result.error ?? "Không thể gửi mã xác nhận.");
-      return;
-    }
-    if (!result.found) {
-      setError("Không tìm thấy tài khoản đang hoạt động với email này. Kiểm tra lại hoặc liên hệ quản trị.");
-      return;
-    }
-    setDemoCode(result.code ?? "");
-    setExpiresAt(result.expiresAt ?? 0);
-    setOtp("");
-    setStep("otp");
-    setCooldown(OTP_RESEND_SECONDS);
-  };
-
-  const submitEmail = (event: FormEvent) => {
-    event.preventDefault();
-    if (busy) return;
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-      setError("Nhập đúng địa chỉ email công ty.");
-      return;
-    }
-    setBusy(true);
-    void sendCode().finally(() => setBusy(false));
-  };
-
-  const submitOtp = async (event: FormEvent) => {
-    event.preventDefault();
-    if (busy) return;
-    setBusy(true);
-    const result = await verifyReset(email, otp);
-    setBusy(false);
-    if (!result.ok || !result.token) {
-      setError(result.error ?? "Mã xác nhận không hợp lệ.");
-      return;
-    }
-    setError(null);
-    setToken(result.token);
-    setStep("password");
-  };
-
-  const submitPassword = async (event: FormEvent) => {
-    event.preventDefault();
-    if (busy) return;
-    if (password !== confirm) {
-      setError("Mật khẩu xác nhận không khớp.");
-      return;
-    }
-    setBusy(true);
-    const result = await completeReset(token, password);
-    setBusy(false);
-    if (!result.ok) {
-      setError(result.error ?? "Không thể đặt lại mật khẩu.");
-      return;
-    }
-    setError(null);
-    setStep("done");
-  };
-
-  const resetAll = () => {
-    setStep("email");
-    setOtp("");
-    setPassword("");
-    setConfirm("");
-    setToken("");
-    setDemoCode("");
-    setError(null);
-  };
-
+function RecoveryView({ onBack }: { onBack: () => void }) {
   return (
     <div className="p-6 sm:p-7">
       <div className="flex items-center justify-between gap-2">
-        <BackButton onClick={() => { resetAll(); onBack(); }}>Về đăng nhập</BackButton>
-        {step !== "done" && <StepDots step={step} />}
+        <BackButton onClick={onBack}>Về đăng nhập</BackButton>
+        <span className="chip" style={{ background: "var(--warn-soft)", color: "var(--warn)" }}>Qua quản trị</span>
       </div>
 
       <div className="mt-5">
         <ViewHeading
-          icon={step === "done" ? CheckCircle2 : step === "password" ? KeyRound : step === "otp" ? Smartphone : Mail}
-          tone={step === "done" ? "ok" : "brand"}
-          eyebrow={step === "done" ? "Hoàn tất" : `Bước ${step === "email" ? "1" : step === "otp" ? "2" : "3"}/3`}
-          title={
-            step === "done" ? "Đã đặt lại mật khẩu"
-              : step === "password" ? "Tạo mật khẩu mới"
-                : step === "otp" ? "Nhập mã xác nhận"
-                  : "Quên mật khẩu?"
-          }
+          icon={KeyRound}
+          tone="brand"
+          eyebrow="Khôi phục truy cập"
+          title="Quên mật khẩu?"
           subtitle={
-            step === "done" ? <>Mật khẩu cho <strong className="text-ink-2">{email}</strong> đã được cập nhật. Bạn có thể đăng nhập ngay.</>
-              : step === "password" ? <>Mật khẩu mới cần tối thiểu {PASSWORD_MIN_LENGTH} ký tự, gồm chữ hoa, chữ thường, số và ký tự đặc biệt.</>
-                : step === "otp" ? <>Nhập mã 6 số đã gửi tới <strong className="text-ink-2">{email}</strong>.</>
-                  : "Nhập email tài khoản. Chúng tôi sẽ gửi mã xác nhận 6 số để đặt lại mật khẩu."
+            <>
+              Hệ thống không gửi mã đặt lại qua trình duyệt. Quản trị hệ thống cấp lại mật khẩu tạm để bảo vệ dữ liệu thật.
+            </>
           }
         />
       </div>
 
-      {step === "email" && (
-        <form className="mt-6 space-y-4" onSubmit={submitEmail} noValidate>
-          <Field id="forgot-email" label="Email công ty" icon={AtSign}>
-            <input
-              id="forgot-email"
-              type="email"
-              value={email}
-              onChange={(event) => { setEmail(event.target.value); setError(null); }}
-              placeholder="ten.nhanvien@umbomilk.vn"
-              autoComplete="username"
-              autoFocus
-              disabled={busy}
-              className={inputClass}
-            />
-          </Field>
-          {error && <FormAlert>{error}</FormAlert>}
-          <SubmitButton busy={busy}>Gửi mã xác nhận</SubmitButton>
-          <p className="flex items-start gap-1.5 text-[0.62rem] leading-relaxed text-muted">
-            <Info size={12} className="mt-0.5 shrink-0" />
-            Nếu không còn truy cập email, liên hệ quản trị hệ thống để được cấp mật khẩu tạm.
-          </p>
-        </form>
-      )}
+      <ol className="mt-6 space-y-2 rounded-xl border border-line bg-surface-2 px-3 py-3 text-[0.72rem] text-ink-2">
+        {[
+          "Liên hệ Quản trị hệ thống (M10 · IAM) hoặc bộ phận IT nội bộ.",
+          "Quản trị cấp mật khẩu tạm cho tài khoản của bạn trong mục Tài khoản.",
+          "Đăng nhập bằng mật khẩu tạm; hệ thống bắt buộc đặt mật khẩu riêng ngay sau đó.",
+        ].map((item, index) => (
+          <li key={item} className="flex items-start gap-2">
+            <span className="mt-0.5 grid h-4 w-4 shrink-0 place-items-center rounded-full bg-brand-soft text-[0.55rem] font-bold text-brand-deep">{index + 1}</span>
+            <span>{item}</span>
+          </li>
+        ))}
+      </ol>
 
-      {step === "otp" && (
-        <form className="mt-6 space-y-4" onSubmit={submitOtp}>
-          <OtpInput value={otp} onChange={(next) => { setOtp(next); setError(null); }} disabled={busy} autoFocus />
-          <div className="flex items-center justify-between gap-2 text-[0.66rem] text-muted">
-            <span className="flex items-center gap-1">
-              <Clock size={11} /> Hết hạn sau {formatClock(expiresAt - now)}
-            </span>
-            <button
-              type="button"
-              disabled={cooldown > 0 || busy}
-              onClick={() => { setBusy(true); void sendCode().finally(() => setBusy(false)); }}
-              className="inline-flex items-center gap-1 font-semibold text-brand transition-colors hover:text-brand-deep disabled:cursor-not-allowed disabled:text-muted"
-            >
-              <RefreshCw size={11} /> {cooldown > 0 ? `Gửi lại sau ${cooldown}s` : "Gửi lại mã"}
-            </button>
-          </div>
-          {error && <FormAlert>{error}</FormAlert>}
-          <DemoCode code={demoCode} label="Mã xác nhận demo" />
-          <SubmitButton busy={busy}>Xác nhận mã</SubmitButton>
-        </form>
-      )}
-
-      {step === "password" && (
-        <form className="mt-6 space-y-4" onSubmit={submitPassword} noValidate>
-          <Field id="reset-password" label="Mật khẩu mới" icon={Lock}>
-            <PasswordInput id="reset-password" value={password} onChange={(next) => { setPassword(next); setError(null); }} placeholder="Tạo mật khẩu mới" autoComplete="new-password" autoFocus />
-          </Field>
-          <Field id="reset-confirm" label="Xác nhận mật khẩu mới" icon={Lock}>
-            <PasswordInput id="reset-confirm" value={confirm} onChange={(next) => { setConfirm(next); setError(null); }} placeholder="Nhập lại mật khẩu mới" autoComplete="new-password" />
-          </Field>
-          <PasswordStrength value={password} />
-          {error && <FormAlert>{error}</FormAlert>}
-          <SubmitButton busy={busy}>Lưu mật khẩu mới</SubmitButton>
-        </form>
-      )}
-
-      {step === "done" && (
-        <div className="mt-6 space-y-4">
-          <div className="flex items-center gap-3 rounded-xl border border-ok/25 bg-ok-soft px-3 py-3">
-            <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-ok text-white">
-              <Check size={18} />
-            </span>
-            <div className="min-w-0">
-              <p className="text-[0.78rem] font-semibold text-ink">Mật khẩu đã được đổi an toàn</p>
-              <p className="mt-0.5 text-[0.66rem] text-muted">Phiên đặt lại đã đóng. Đăng nhập lại bằng mật khẩu mới.</p>
-            </div>
-          </div>
-          <button type="button" className="btn btn-primary h-11 w-full rounded-xl text-sm font-semibold" onClick={() => { resetAll(); onBack(); }}>
-            <ArrowLeft size={15} /> Quay lại đăng nhập
-          </button>
-        </div>
-      )}
+      <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+        <a href="mailto:it@umbomilk.vn" className="btn btn-primary h-10 flex-1 rounded-xl text-[0.78rem] font-semibold">
+          <Mail size={14} /> Liên hệ IT
+        </a>
+        <button type="button" className="btn h-10 flex-1 rounded-xl text-[0.78rem] font-semibold" onClick={onBack}>
+          <ArrowLeft size={14} /> Quay lại đăng nhập
+        </button>
+      </div>
 
       <p className="mt-4 flex items-start gap-1.5 text-[0.62rem] leading-relaxed text-muted">
         <ShieldCheck size={12} className="mt-0.5 shrink-0 text-brand" />
-        Vì an toàn, mọi yêu cầu đặt lại mật khẩu và lần đăng nhập đều được ghi vào nhật ký kiểm toán.
+        Mọi lần cấp lại mật khẩu và đăng nhập đều được ghi vào nhật ký kiểm toán.
       </p>
     </div>
   );
@@ -956,9 +918,9 @@ function ForgotView({ onBack }: { onBack: () => void }) {
 
 export default function Login() {
   const { state, dispatch } = useApp();
-  const { pendingMfa } = useAuth();
+  const { pendingMfa, needsSetup } = useAuth();
   const [mode, setMode] = useState<"login" | "forgot">("login");
-  const key = pendingMfa ? "mfa" : mode;
+  const key = pendingMfa ? "mfa" : needsSetup ? "setup" : mode;
 
   return (
     <div className="app-bg relative flex min-h-screen flex-col overflow-hidden">
@@ -1007,7 +969,8 @@ export default function Login() {
                 transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
               >
                 {key === "mfa" && <MfaView />}
-                {key === "forgot" && <ForgotView onBack={() => setMode("login")} />}
+                {key === "setup" && <SetupView />}
+                {key === "forgot" && <RecoveryView onBack={() => setMode("login")} />}
                 {key === "login" && <SignInView onForgot={() => setMode("forgot")} />}
               </motion.div>
             </AnimatePresence>

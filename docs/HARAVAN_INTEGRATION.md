@@ -388,7 +388,7 @@ Panel **“Kết nối Haravan · dữ liệu thật”** hiển thị:
 
 ### M02 · Đơn hàng (`/orders`)
 
-- Chip **Haravan · realtime** (khi SSE sống) hoặc **Haravan LIVE** thay cho **Dữ liệu mẫu**.
+- Chip **Haravan · realtime** (khi SSE sống) hoặc **Haravan LIVE** hiển thị nguồn dữ liệu thật.
 - Nút **Haravan** để đồng bộ ngay.
 - KPI đầu tiên đổi thành **Đơn từ Haravan** với thời điểm cập nhật realtime.
 - Bảng, bộ lọc, drawer chi tiết dùng dữ liệu thật của cả hai cửa hàng; bộ lọc thương hiệu tách Ụm Bò / Bối Bối.
@@ -455,7 +455,7 @@ Panel **“Kết nối Haravan · dữ liệu thật”** hiển thị:
 
 ## 12. Nghiệm thu nhanh
 
-1. Chưa có token → M11 hiện hướng dẫn, M02 hiện **Dữ liệu mẫu**; ứng dụng vẫn chạy.
+1. Chưa có token → M11 hiện hướng dẫn, M02 hiển thị trạng thái khóa chờ dữ liệu thật; ứng dụng vẫn chạy.
 2. Điền token → khởi động lại → M11 tự chuyển **Đã kết nối** trong vài giây.
 3. M02 hiện **Haravan LIVE**, danh sách đơn mang mã Haravan thật (`#…`).
 4. Bấm **Haravan** → toast “Đã đồng bộ Haravan”, số đơn/khách hàng cập nhật.

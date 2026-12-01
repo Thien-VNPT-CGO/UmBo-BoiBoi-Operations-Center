@@ -524,7 +524,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
                       <p className="truncate text-[0.66rem] text-muted">{currentUser.email} · {currentUser.role}</p>
                       <div className="mt-1.5 flex flex-wrap gap-1">
                         <ToneChip
-                          label={totp.enrolled ? "2FA đã đăng ký" : currentUser.mfa ? "2FA (demo)" : "2FA tắt"}
+                          label={totp.enrolled ? "2FA đã đăng ký" : currentUser.mfa ? "Chưa đăng ký 2FA" : "2FA tắt"}
                           tone={totp.enrolled ? "ok" : currentUser.mfa ? "warn" : "danger"}
                         />
                         <ToneChip label={currentUser.scope} tone="info" />
@@ -551,7 +551,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
                         <ShieldCheck size={14} /> Xác thực hai lớp
                         <span className="ml-auto">
                           <ToneChip
-                            label={totp.enrolled ? "Đã bật" : currentUser.mfa ? "Demo" : "Tắt"}
+                            label={totp.enrolled ? "Đã bật" : currentUser.mfa ? "Chưa đăng ký" : "Tắt"}
                             tone={totp.enrolled ? "ok" : currentUser.mfa ? "warn" : "danger"}
                           />
                         </span>

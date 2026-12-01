@@ -3,17 +3,17 @@ import { useApp } from "./AppStore";
 import { roleDef } from "../lib/rbac";
 import type { User } from "../lib/types";
 import {
-  MAX_LOGIN_ATTEMPTS, LOCK_MINUTES, OTP_MAX_ATTEMPTS, OTP_RESEND_SECONDS, OTP_TTL_MS,
-  clearStoredSession, createCredential, generateCode, generateTemporaryPassword,
-  loadAuthDb, loadSession, loadTotp, normalizeEmail, passwordValid, randomHex, readLastEmail,
-  saveAuthDb, saveTotp, seedBootstrapCredential, sessionTtl, verifyCredential, writeLastEmail,
+  MAX_LOGIN_ATTEMPTS, LOCK_MINUTES, OTP_MAX_ATTEMPTS, OTP_TTL_MS,
+  bootstrapAdmin, clearStoredSession, createCredential, generateTemporaryPassword,
+  loadAuthDb, loadSession, loadTotp, normalizeEmail, passwordValid, purgeLegacyAuthStorage, readLastEmail,
+  saveAuthDb, saveTotp, sessionTtl, verifyCredential, writeLastEmail,
   writeSession,
   type AuthSession,
   type TotpRecord,
 } from "../lib/auth";
 import {
   TOTP_DIGITS, TOTP_PERIOD, findBackupCode, generateBackupCodes, generateTotpSecret,
-  hashBackupCode, normalizeBackupCode, totpCode, verifyTotp,
+  hashBackupCode, normalizeBackupCode, verifyTotp,
 } from "../lib/totp";
 
 export interface SignInResult {
@@ -21,20 +21,6 @@ export interface SignInResult {
   stage?: "mfa" | "session";
   error?: string;
   lockedUntil?: number;
-}
-
-export interface ResetRequestResult {
-  ok: boolean;
-  found: boolean;
-  code?: string;
-  expiresAt?: number;
-  error?: string;
-}
-
-export interface ResetVerifyResult {
-  ok: boolean;
-  token?: string;
-  error?: string;
 }
 
 export interface TotpStatus {
@@ -46,30 +32,31 @@ export interface TotpStatus {
 
 interface PendingMfa {
   userId: string;
-  /** `totp` = tài khoản đã đăng ký ứng dụng xác thực; `demo` = chưa đăng ký. */
-  mode: "totp" | "demo";
-  /** Chỉ dùng cho chế độ demo. */
-  code?: string;
+  /** `totp` = đã đăng ký ứng dụng xác thực; `enroll` = bắt buộc đăng ký ở lần đăng nhập đầu. */
+  mode: "totp" | "enroll";
+  /** Bí mật và mã dự phòng chỉ giữ trong bộ nhớ cho tới khi xác nhận mã. */
+  secret?: string;
+  backupCodes?: string[];
   remember: boolean;
   expiresAt: number;
 }
 
 interface AuthContextValue {
   ready: boolean;
+  /** Chưa có mật khẩu quản trị gốc: mở màn hình thiết lập lần đầu. */
+  needsSetup: boolean;
+  bootstrapEmail: string;
   session: AuthSession | null;
   pendingMfa: PendingMfa | null;
   mfaAttempts: number;
   lastEmail: string;
   /** Tăng sau mỗi thay đổi kho xác thực để UI đọc lại trạng thái 2FA. */
   version: number;
+  completeSetup: (password: string) => Promise<{ ok: boolean; error?: string }>;
   signIn: (email: string, password: string, remember: boolean) => Promise<SignInResult>;
   verifyMfa: (code: string) => Promise<{ ok: boolean; error?: string }>;
-  resendMfa: () => string | null;
   cancelMfa: () => void;
   signOut: () => void;
-  requestReset: (email: string) => Promise<ResetRequestResult>;
-  verifyReset: (email: string, code: string) => Promise<ResetVerifyResult>;
-  completeReset: (token: string, password: string) => Promise<{ ok: boolean; error?: string }>;
   changeOwnPassword: (currentPassword: string, newPassword: string) => Promise<{ ok: boolean; error?: string }>;
   issueTemporaryPassword: (userId: string) => Promise<{ ok: boolean; password?: string; error?: string }>;
   hasCredential: (userId: string) => boolean;
@@ -77,8 +64,6 @@ interface AuthContextValue {
   totpStatus: (userId: string) => TotpStatus;
   /** Bí mật mới cho bước đăng ký (chưa lưu cho tới khi xác nhận mã). */
   newTotpSecret: () => string;
-  /** Mã hiện tại của một bí mật — chỉ dùng cho bản demo hiển thị gợi ý. */
-  currentTotpCode: (secret: string) => Promise<string>;
   enableTotp: (secret: string, code: string) => Promise<{ ok: boolean; error?: string; backupCodes?: string[] }>;
   disableTotp: (password: string, code: string) => Promise<{ ok: boolean; error?: string }>;
   regenerateBackupCodes: (password: string, code: string) => Promise<{ ok: boolean; error?: string; backupCodes?: string[] }>;
@@ -86,10 +71,6 @@ interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
-
-function tempMfaCode(): string {
-  return generateCode(6);
-}
 
 /**
  * Chấp nhận mã TOTP hiện tại hoặc một mã dự phòng chưa dùng.
@@ -122,6 +103,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [pendingMfa, setPendingMfa] = useState<PendingMfa | null>(null);
   const [mfaAttempts, setMfaAttempts] = useState(0);
   const [lastEmail, setLastEmail] = useState(() => readLastEmail());
+  const [needsSetup, setNeedsSetup] = useState(false);
   const [version, bumpVersion] = useState(0);
   const bump = useCallback(() => bumpVersion((value) => value + 1), []);
   const booted = useRef(false);
@@ -131,38 +113,60 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const userById = useCallback((id: string): User | undefined => usersRef.current.find((user) => user.id === id), []);
 
-  /* Khởi động: gieo mật khẩu quản trị nếu cần, rồi khôi phục phiên hợp lệ. */
+  const bootstrapEmail = bootstrapAdmin(usersRef.current)?.email ?? "";
+
+  /* Khởi động: mở màn hình thiết lập nếu chưa có mật khẩu quản trị gốc. */
   useEffect(() => {
     if (booted.current) return;
     booted.current = true;
     void (async () => {
-      try {
-        await seedBootstrapCredential(usersRef.current);
-      } catch {
-        /* bỏ qua: vẫn cho phép đăng nhập bằng thông tin đã lưu */
-      }
+      purgeLegacyAuthStorage();
+      const admin = bootstrapAdmin(usersRef.current);
+      const credential = admin ? loadAuthDb().credentials[admin.id] : undefined;
+      setNeedsSetup(!credential);
+
       const stored = loadSession();
       if (stored) {
         const user = userById(stored.userId);
-        const credential = loadAuthDb().credentials[stored.userId];
-        if (user && user.status === "ACTIVE" && credential) {
+        const storedCredential = loadAuthDb().credentials[stored.userId];
+        if (user && user.status === "ACTIVE" && storedCredential) {
           const next: AuthSession = {
             ...stored,
             email: user.email,
             name: user.name,
-            mustChange: credential.mustChange,
+            mustChange: storedCredential.mustChange,
           };
           writeSession(next);
           setSession(next);
           dispatch({ type: "SESSION_RESTORE", id: user.id });
-          setReady(true);
-          return;
+        } else {
+          clearStoredSession();
         }
-        clearStoredSession();
       }
       setReady(true);
     })();
   }, [dispatch, userById]);
+
+  const completeSetup = useCallback(async (password: string): Promise<{ ok: boolean; error?: string }> => {
+    const admin = bootstrapAdmin(usersRef.current);
+    if (!admin) return { ok: false, error: "Không tìm thấy tài khoản quản trị gốc để thiết lập." };
+    const db = loadAuthDb();
+    if (db.credentials[admin.id]) {
+      setNeedsSetup(false);
+      return { ok: false, error: "Tài khoản quản trị đã được thiết lập. Hãy đăng nhập." };
+    }
+    if (!passwordValid(password)) {
+      return { ok: false, error: "Mật khẩu chưa đáp ứng đủ yêu cầu bảo mật." };
+    }
+    db.credentials[admin.id] = await createCredential(admin.id, admin.email, password, false);
+    db.locks[admin.id] = { attempts: 0, lockedUntil: 0, lastAt: Date.now() };
+    saveAuthDb(db);
+    bump();
+    setNeedsSetup(false);
+    writeLastEmail(admin.email);
+    setLastEmail(admin.email);
+    return { ok: true };
+  }, [bump]);
 
   const commitSession = useCallback((user: User, remember: boolean, mustChange: boolean) => {
     const now = Date.now();
@@ -254,13 +258,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const record = loadTotp(user.id);
     if (user.mfa || record) {
-      setPendingMfa({
-        userId: user.id,
-        mode: record ? "totp" : "demo",
-        code: record ? undefined : tempMfaCode(),
-        remember,
-        expiresAt: Date.now() + OTP_TTL_MS,
-      });
+      setPendingMfa(
+        record
+          ? {
+              userId: user.id,
+              mode: "totp",
+              remember,
+              expiresAt: Date.now() + OTP_TTL_MS,
+            }
+          : {
+              userId: user.id,
+              mode: "enroll",
+              secret: generateTotpSecret(),
+              backupCodes: generateBackupCodes(8),
+              remember,
+              expiresAt: Date.now() + OTP_TTL_MS,
+            },
+      );
       setMfaAttempts(0);
       return { ok: true, stage: "mfa" };
     }
@@ -294,10 +308,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return { ok: false, error: `${message} Còn ${OTP_MAX_ATTEMPTS - attempts} lần thử.` };
     };
 
-    if (pendingMfa.mode === "demo") {
+    if (pendingMfa.mode === "enroll") {
+      const secret = pendingMfa.secret;
+      if (!secret) {
+        setPendingMfa(null);
+        setMfaAttempts(0);
+        return { ok: false, error: "Thiết lập 2FA đã hết hiệu lực. Đăng nhập lại để tạo khóa mới." };
+      }
       const digits = code.replace(/\D/g, "");
-      if (digits.length !== 6) return { ok: false, error: "Nhập đủ 6 chữ số của mã xác thực." };
-      if (digits !== pendingMfa.code) return fail("Mã xác thực không đúng.");
+      if (digits.length !== TOTP_DIGITS) {
+        return { ok: false, error: `Nhập đủ ${TOTP_DIGITS} chữ số từ ứng dụng xác thực.` };
+      }
+      const result = await verifyTotp(secret, digits, { digits: TOTP_DIGITS, period: TOTP_PERIOD });
+      if (!result.ok) return fail("Mã xác thực không đúng. Kiểm tra đồng hồ thiết bị rồi thử lại.");
+      const backupCodes = pendingMfa.backupCodes ?? [];
+      const backup = await Promise.all(backupCodes.map(async (item) => ({ hash: await hashBackupCode(item) })));
+      saveTotp(user.id, {
+        secret,
+        digits: TOTP_DIGITS,
+        period: TOTP_PERIOD,
+        enabledAt: Date.now(),
+        lastStep: result.step,
+        backup,
+      });
+      dispatch({ type: "SET_USER_MFA", id: user.id, mfa: true, reason: "enable" });
+      bump();
     } else {
       const record = loadTotp(user.id);
       if (!record) {
@@ -338,15 +373,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const credential = loadAuthDb().credentials[user.id];
     commitSession(user, pendingMfa.remember, credential?.mustChange ?? false);
     return { ok: true };
-  }, [bump, commitSession, mfaAttempts, pendingMfa, userById]);
-
-  const resendMfa = useCallback((): string | null => {
-    if (!pendingMfa || pendingMfa.mode !== "demo") return null;
-    const code = tempMfaCode();
-    setPendingMfa({ ...pendingMfa, code, expiresAt: Date.now() + OTP_TTL_MS });
-    setMfaAttempts(0);
-    return code;
-  }, [pendingMfa]);
+  }, [bump, commitSession, dispatch, mfaAttempts, pendingMfa, userById]);
 
   const cancelMfa = useCallback(() => {
     setPendingMfa(null);
@@ -359,89 +386,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setPendingMfa(null);
     setMfaAttempts(0);
   }, []);
-
-  const requestReset = useCallback(async (email: string): Promise<ResetRequestResult> => {
-    const normalized = normalizeEmail(email);
-    if (!normalized || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
-      return { ok: false, found: false, error: "Email không hợp lệ." };
-    }
-    const user = usersRef.current.find((item) => item.email.toLowerCase() === normalized);
-    if (!user || user.status !== "ACTIVE") {
-      return { ok: true, found: false };
-    }
-    const db = loadAuthDb();
-    const existing = db.resets[normalized];
-    const now = Date.now();
-    if (existing && now - existing.createdAt < OTP_RESEND_SECONDS * 1000) {
-      const wait = Math.ceil((OTP_RESEND_SECONDS * 1000 - (now - existing.createdAt)) / 1000);
-      return { ok: false, found: true, error: `Vui lòng chờ ${wait} giây trước khi yêu cầu mã mới.` };
-    }
-    const code = generateCode(6);
-    const expiresAt = now + OTP_TTL_MS;
-    db.resets[normalized] = {
-      email: normalized,
-      userId: user.id,
-      code,
-      createdAt: now,
-      expiresAt,
-      attempts: 0,
-      verified: false,
-    };
-    saveAuthDb(db);
-    bump();
-    return { ok: true, found: true, code, expiresAt };
-  }, [bump]);
-
-  const verifyReset = useCallback(async (email: string, code: string): Promise<ResetVerifyResult> => {
-    const normalized = normalizeEmail(email);
-    const digits = code.replace(/\D/g, "");
-    if (digits.length !== 6) return { ok: false, error: "Nhập đủ 6 chữ số của mã xác nhận." };
-    const db = loadAuthDb();
-    const ticket = db.resets[normalized];
-    if (!ticket) return { ok: false, error: "Không tìm thấy yêu cầu đặt lại mật khẩu. Hãy gửi lại mã." };
-    if (Date.now() > ticket.expiresAt) {
-      delete db.resets[normalized];
-      saveAuthDb(db);
-      bump();
-      return { ok: false, error: "Mã xác nhận đã hết hiệu lực. Hãy yêu cầu mã mới." };
-    }
-    if (ticket.attempts >= OTP_MAX_ATTEMPTS) {
-      return { ok: false, error: "Đã nhập sai quá số lần cho phép. Hãy yêu cầu mã mới." };
-    }
-    if (ticket.code !== digits) {
-      ticket.attempts += 1;
-      saveAuthDb(db);
-      bump();
-      return { ok: false, error: `Mã xác nhận không đúng. Còn ${OTP_MAX_ATTEMPTS - ticket.attempts} lần thử.` };
-    }
-    ticket.verified = true;
-    ticket.token = randomHex(24);
-    ticket.verifiedAt = Date.now();
-    saveAuthDb(db);
-    bump();
-    return { ok: true, token: ticket.token };
-  }, [bump]);
-
-  const completeReset = useCallback(async (token: string, password: string): Promise<{ ok: boolean; error?: string }> => {
-    if (!passwordValid(password)) {
-      return { ok: false, error: "Mật khẩu mới chưa đáp ứng đủ yêu cầu bảo mật." };
-    }
-    const db = loadAuthDb();
-    const ticket = Object.values(db.resets).find((item) => item.token === token && item.verified);
-    if (!ticket || Date.now() > ticket.expiresAt || !ticket.verifiedAt || Date.now() - ticket.verifiedAt > OTP_TTL_MS) {
-      return { ok: false, error: "Phiên đặt lại mật khẩu đã hết hạn. Hãy thực hiện lại từ đầu." };
-    }
-    const user = userById(ticket.userId);
-    if (!user) return { ok: false, error: "Tài khoản không còn tồn tại." };
-    db.credentials[user.id] = await createCredential(user.id, user.email, password, false);
-    delete db.resets[ticket.email];
-    db.locks[user.id] = { attempts: 0, lockedUntil: 0, lastAt: Date.now() };
-    saveAuthDb(db);
-    bump();
-    writeLastEmail(user.email);
-    setLastEmail(user.email);
-    return { ok: true };
-  }, [bump, userById]);
 
   const changeOwnPassword = useCallback(async (currentPassword: string, newPassword: string): Promise<{ ok: boolean; error?: string }> => {
     if (!session) return { ok: false, error: "Phiên đăng nhập không hợp lệ." };
@@ -476,7 +420,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const db = loadAuthDb();
     db.credentials[userId] = await createCredential(userId, user.email, password, true);
     db.locks[userId] = { attempts: 0, lockedUntil: 0, lastAt: Date.now() };
-    delete db.resets[user.email.toLowerCase()];
     saveAuthDb(db);
     bump();
     return { ok: true, password };
@@ -499,8 +442,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [version]);
 
   const newTotpSecret = useCallback((): string => generateTotpSecret(), []);
-
-  const currentTotpCode = useCallback((secret: string): Promise<string> => totpCode(secret), []);
 
   const checkOwnPassword = useCallback(async (userId: string, password: string): Promise<boolean> => {
     const credential = loadAuthDb().credentials[userId];
@@ -587,35 +528,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const value = useMemo<AuthContextValue>(() => ({
     ready,
+    needsSetup,
+    bootstrapEmail,
     session,
     pendingMfa,
     mfaAttempts,
     lastEmail,
     version,
+    completeSetup,
     signIn,
     verifyMfa,
-    resendMfa,
     cancelMfa,
     signOut,
-    requestReset,
-    verifyReset,
-    completeReset,
     changeOwnPassword,
     issueTemporaryPassword,
     hasCredential,
     totpStatus,
     newTotpSecret,
-    currentTotpCode,
     enableTotp,
     disableTotp,
     regenerateBackupCodes,
     adminResetTotp,
   }), [
-    ready, session, pendingMfa, mfaAttempts, lastEmail, version,
-    signIn, verifyMfa, resendMfa, cancelMfa, signOut,
-    requestReset, verifyReset, completeReset, changeOwnPassword,
+    ready, needsSetup, bootstrapEmail, session, pendingMfa, mfaAttempts, lastEmail, version,
+    completeSetup, signIn, verifyMfa, cancelMfa, signOut, changeOwnPassword,
     issueTemporaryPassword, hasCredential,
-    totpStatus, newTotpSecret, currentTotpCode, enableTotp,
+    totpStatus, newTotpSecret, enableTotp,
     disableTotp, regenerateBackupCodes, adminResetTotp,
   ]);
 

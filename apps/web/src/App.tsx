@@ -26,9 +26,8 @@ import NotFound from "./pages/NotFound";
 /**
  * Các phân hệ chưa có bộ nối dữ liệu thật.
  *
- * Trang nghiệp vụ của nhóm này được giữ ở `legacy/pages` (ngoài bundle) để dùng
- * lại khi có nguồn thật. Hiện tại chúng chỉ hiển thị trạng thái khóa và tự mở
- * khi dữ liệu thật xuất hiện.
+ * Chúng chỉ hiển thị trạng thái khóa và tự mở khi dữ liệu thật xuất hiện; không
+ * còn dữ liệu mẫu hay màn hình giả lập nào được đóng gói kèm.
  */
 const pending: { path: string; code: string }[] = [
   { path: "/night-sales", code: "M03" },

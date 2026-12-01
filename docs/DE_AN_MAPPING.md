@@ -3,7 +3,7 @@
 Nguồn: `De_an_Operations_Center_UmBoMilk_BoiBoi.md` (bản đề xuất 1.0, 26/11/2026).
 Phạm vi: hai thương hiệu **Ụm Bò Milk (UMBO)** và **Bối Bối (BOIBOI)** trong cùng một Operations Center.
 
-> Nguyên tắc: đề án bắt đầu từ **vấn đề vận hành** (BRD), rồi mới chuyển thành SRS/kỹ thuật. Bản dựng này là prototype giao diện + dữ liệu mô phỏng để kiểm chứng luồng, không phải hệ thống production.
+> Nguyên tắc: đề án bắt đầu từ **vấn đề vận hành** (BRD), rồi mới chuyển thành SRS/kỹ thuật. Bản dựng này chạy dữ liệu thật từ các bộ nối đã cấu hình (Haravan, Zalo bridge); phân hệ chưa có nguồn thật sẽ hiển thị trạng thái khóa, không dựng dữ liệu mô phỏng.
 
 ---
 

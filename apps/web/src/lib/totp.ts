@@ -6,8 +6,8 @@
  * - Mã 6 số đổi mỗi 30 giây, chấp nhận lệch ±1 bước để bù sai số đồng hồ.
  * - Mỗi bộ 8 mã dự phòng chỉ dùng một lần, lưu dưới dạng băm SHA‑256.
  *
- * Đây vẫn là mô phỏng phía client cho bản chạy cục bộ: kho bí mật nằm trong
- * localStorage của chính người dùng. Hệ thống thật phải giữ bí mật ở máy chủ.
+ * Kho bí mật nằm trong localStorage của chính người dùng trên thiết bị này.
+ * Khi triển khai nhiều người dùng thật, bí mật TOTP phải được giữ ở máy chủ.
  */
 
 const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";

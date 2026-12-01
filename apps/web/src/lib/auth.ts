@@ -5,8 +5,8 @@
  *   riêng cho từng tài khoản; không lưu mật khẩu gốc.
  * - Phiên đăng nhập nằm ở localStorage (ghi nhớ) hoặc sessionStorage (theo tab).
  * - Mã OTP quên mật khẩu / mã MFA chỉ tồn tại trong lớp này và hết hạn theo thời
- *   gian. Đây là mô phỏng phía client cho bản demo; hệ thống thật phải xác thực
- *   ở máy chủ, gửi OTP qua kênh ngoài và không bao giờ trả mã về trình duyệt.
+ *   gian. Lớp xác thực chạy phía trình duyệt; khi có backend, việc xác thực và
+ *   gửi OTP phải chuyển về máy chủ, không trả mã về trình duyệt.
  */
 
 import type { User } from "./types";
@@ -15,18 +15,25 @@ import type { User } from "./types";
 /*  Hằng số & kiểu dữ liệu                                             */
 /* ------------------------------------------------------------------ */
 
-export const AUTH_DB_KEY = "umbo-auth-v1";
-export const SESSION_KEY = "umbo-session-v1";
+/**
+ * Khóa lưu trữ xác thực. Đã nâng phiên bản để mọi khoá/mật khẩu dùng thử từ
+ * bản chạy trước bị bỏ qua hoàn toàn — buộc khởi tạo mật khẩu mới.
+ */
+export const AUTH_DB_KEY = "umbo-auth-v2";
+export const SESSION_KEY = "umbo-session-v2";
 export const LAST_EMAIL_KEY = "umbo-last-email";
 
+/**
+ * Email của tài khoản quản trị gốc. Mật khẩu **không** còn giá trị mặc định:
+ * lần chạy đầu tiên trên máy chủ mới, quản trị viên tự đặt mật khẩu ở màn hình
+ * khởi tạo; hệ thống không gieo sẵn mật khẩu dùng thử.
+ */
 export const DEFAULT_ADMIN_EMAIL = "admin@umbomilk.local";
-export const DEFAULT_ADMIN_PASSWORD = "Umbo@2026";
 
 export const PASSWORD_MIN_LENGTH = 8;
 export const MAX_LOGIN_ATTEMPTS = 5;
 export const LOCK_MINUTES = 5;
 export const OTP_TTL_MS = 10 * 60 * 1000;
-export const OTP_RESEND_SECONDS = 30;
 export const OTP_MAX_ATTEMPTS = 5;
 
 export type HashAlgo = "PBKDF2-SHA256" | "SHA-256-LITE";
@@ -41,18 +48,6 @@ export interface Credential {
   updatedAt: number;
   /** Bắt buộc đổi mật khẩu ở lần đăng nhập kế tiếp. */
   mustChange: boolean;
-}
-
-export interface ResetTicket {
-  email: string;
-  userId: string;
-  code: string;
-  createdAt: number;
-  expiresAt: number;
-  attempts: number;
-  verified: boolean;
-  token?: string;
-  verifiedAt?: number;
 }
 
 export interface LockState {
@@ -80,7 +75,6 @@ export interface TotpRecord {
 export interface AuthDb {
   version: 1;
   credentials: Record<string, Credential>;
-  resets: Record<string, ResetTicket>;
   locks: Record<string, LockState>;
   totp: Record<string, TotpRecord>;
 }
@@ -131,12 +125,6 @@ export function randomHex(byteLength: number): string {
     for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
   }
   return toHex(bytes);
-}
-
-export function generateCode(length = 6): string {
-  let out = "";
-  for (let i = 0; i < length; i += 1) out += Math.floor(Math.random() * 10).toString();
-  return out;
 }
 
 /**
@@ -263,7 +251,7 @@ export function generateTemporaryPassword(): string {
 /* ------------------------------------------------------------------ */
 
 function emptyDb(): AuthDb {
-  return { version: 1, credentials: {}, resets: {}, locks: {}, totp: {} };
+  return { version: 1, credentials: {}, locks: {}, totp: {} };
 }
 
 export function loadAuthDb(): AuthDb {
@@ -275,7 +263,6 @@ export function loadAuthDb(): AuthDb {
     return {
       version: 1,
       credentials: parsed.credentials && typeof parsed.credentials === "object" ? parsed.credentials : {},
-      resets: parsed.resets && typeof parsed.resets === "object" ? parsed.resets : {},
       locks: parsed.locks && typeof parsed.locks === "object" ? parsed.locks : {},
       totp: parsed.totp && typeof parsed.totp === "object" ? parsed.totp : {},
     };
@@ -308,15 +295,17 @@ export function saveTotp(userId: string, record: TotpRecord | null): void {
   saveAuthDb(db);
 }
 
-/** Gieo mật khẩu mặc định cho tài khoản quản trị gốc ở lần chạy đầu. */
-export async function seedBootstrapCredential(users: User[]): Promise<void> {
-  const db = loadAuthDb();
-  const bootstrap =
+/**
+ * Tài khoản quản trị gốc cần được khởi tạo mật khẩu ở lần chạy đầu.
+ *
+ * Không dùng mật khẩu mặc định: trả về tài khoản để lớp giao diện mở màn hình
+ * thiết lập, buộc người triển khai đặt mật khẩu riêng trước khi đăng nhập.
+ */
+export function bootstrapAdmin(users: User[]): User | undefined {
+  return (
     users.find((user) => user.email.toLowerCase() === DEFAULT_ADMIN_EMAIL) ??
-    users.find((user) => user.id === "U-001" && user.role === "Quản trị hệ thống");
-  if (!bootstrap || db.credentials[bootstrap.id]) return;
-  db.credentials[bootstrap.id] = await createCredential(bootstrap.id, bootstrap.email, DEFAULT_ADMIN_PASSWORD, false);
-  saveAuthDb(db);
+    users.find((user) => user.id === "U-001" && user.role === "Quản trị hệ thống")
+  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -417,6 +406,23 @@ export function clearAllAuthStorage(): void {
   removeStorage(local(), AUTH_DB_KEY);
   removeStorage(local(), LAST_EMAIL_KEY);
   clearStoredSession();
+}
+
+/**
+ * Xoá khoá/mật khẩu và phiên của bản chạy thử trước đây (v1).
+ *
+ * Bản thử cũ gieo sẵn mật khẩu quản trị và mã xác thực hiển thị trên trình
+ * duyệt; các bản ghi đó không được phép tồn tại ở môi trường thật.
+ */
+export function purgeLegacyAuthStorage(): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.removeItem("umbo-auth-v1");
+    localStorage.removeItem("umbo-session-v1");
+    sessionStorage.removeItem("umbo-session-v1");
+  } catch {
+    /* trình duyệt chặn lưu trữ */
+  }
 }
 
 export function normalizeEmail(email: string): string {

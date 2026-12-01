@@ -19,7 +19,7 @@ Tài liệu này ánh xạ yêu cầu trong `UMBO_MILK_SOFTWARE_MASTER_PROMPT_V3
 | Duyệt / sự cố / workflow | `src/data/approvals.ts`, `incidents.ts`, `workflows.ts` |
 | Marketing, chi nhánh, hệ thống, KPI, checklist | `src/data/misc.ts` |
 | Registry 31 module + nhóm + môi trường | `src/data/modules.ts` |
-| Store reducer + context + engine mô phỏng sự kiện | `src/store/AppStore.tsx` |
+| Store reducer + context + realtime Haravan (SSE/webhook) | `src/store/AppStore.tsx` |
 | Router 29 route + 404 | `src/App.tsx` |
 | Bộ component dùng chung | `src/components/ui.tsx`, `charts.tsx`, `DataTable.tsx`, `layout.tsx` |
 
@@ -49,7 +49,7 @@ Tài liệu này ánh xạ yêu cầu trong `UMBO_MILK_SOFTWARE_MASTER_PROMPT_V3
 
 | Module | Điểm chính đã cài đặt |
 | --- | --- |
-| **M02 Đơn hàng** | Ba trục `status/payment/shipping` tách biệt, bộ lọc, timeline, chi tiết, đồng bộ Haravan (mô phỏng). |
+| **M02 Đơn hàng** | Ba trục `status/payment/shipping` tách biệt, bộ lọc, timeline, chi tiết, đồng bộ Haravan thật (REST + SSE/webhook). |
 | **M03 AI Chat Sale ca đêm** | Inbox hội thoại, AI trả lời có citation, giỏ nháp, xác nhận, handover 06:00, escalation. |
 | **M04 Giám sát Chat Sale** | SLA 3/5/10/15 phút, timer, miss chat, ca trực, hiệu suất, bằng chứng trước kết luận. |
 | **M05 Website** | Phễu, checkout health, giỏ bỏ quên **chỉ nhắc khi có consent**, thanh toán lỗi. |

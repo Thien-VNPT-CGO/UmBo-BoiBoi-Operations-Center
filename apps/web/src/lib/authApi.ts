@@ -104,7 +104,7 @@ const post = <T,>(path: string, body: unknown) =>
 
 export const authApi = {
   session: () =>
-    request<{ setupRequired: boolean; bootstrapEmail: string; session: ApiSession | null }>("/session"),
+    request<{ setupRequired: boolean; session: ApiSession | null }>("/session"),
 
   setup: (password: string, token: string) =>
     post<{ stage: "mfa"; pending: ApiPendingMfa }>("/setup", { password, token }),

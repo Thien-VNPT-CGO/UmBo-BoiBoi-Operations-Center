@@ -1237,7 +1237,6 @@ export function authServer(): Plugin {
         sendJson(res, 200, {
           ok: true,
           setupRequired: Object.keys(db.credentials).length === 0,
-          bootstrapEmail: db.users[BOOTSTRAP_ID]?.email ?? BOOTSTRAP_EMAIL,
           session: null,
         });
         return;
@@ -1246,7 +1245,6 @@ export function authServer(): Plugin {
       sendJson(res, 200, {
         ok: true,
         setupRequired: false,
-        bootstrapEmail: db.users[BOOTSTRAP_ID]?.email ?? BOOTSTRAP_EMAIL,
         session: sessionPayload(lookup.user, lookup.record, credential?.mustChange ?? false),
       });
       return;

@@ -3,7 +3,7 @@ import { useApp } from "./AppStore";
 import { roleDef } from "../lib/rbac";
 import type { User } from "../lib/types";
 import {
-  DEFAULT_ADMIN_EMAIL, normalizeEmail, passwordValid, purgeLegacyAuthStorage, readLastEmail, writeLastEmail,
+  normalizeEmail, passwordValid, purgeLegacyAuthStorage, readLastEmail, writeLastEmail,
 } from "../lib/auth";
 import {
   AuthApiError, authApi,
@@ -43,7 +43,6 @@ interface AuthContextValue {
   ready: boolean;
   /** Chưa có mật khẩu quản trị gốc: mở màn hình thiết lập lần đầu. */
   needsSetup: boolean;
-  bootstrapEmail: string;
   /** Lý do dịch vụ xác thực không dùng được (máy chủ tắt, sai cấu hình…). */
   unavailable: string | null;
   session: ApiSession | null;
@@ -97,7 +96,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [mfaAttempts, setMfaAttempts] = useState(0);
   const [lastEmail, setLastEmail] = useState(() => readLastEmail());
   const [needsSetup, setNeedsSetup] = useState(false);
-  const [bootstrapEmail, setBootstrapEmail] = useState(DEFAULT_ADMIN_EMAIL);
   const [unavailable, setUnavailable] = useState<string | null>(null);
   const [directory, setDirectory] = useState<Directory>({ credentials: {}, totp: {} });
   const [version, bumpVersion] = useState(0);
@@ -144,7 +142,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         const boot = await authApi.session();
         setNeedsSetup(boot.setupRequired);
-        setBootstrapEmail(boot.bootstrapEmail || DEFAULT_ADMIN_EMAIL);
         if (boot.session) {
           sessionRef.current = boot.session;
           setSession(boot.session);
@@ -189,14 +186,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setMfaAttempts(0);
       setNeedsSetup(false);
       setUnavailable(null);
-      const email = bootstrapEmail || DEFAULT_ADMIN_EMAIL;
-      writeLastEmail(email);
-      setLastEmail(email);
       return { ok: true };
     } catch (error) {
       return { ok: false, error: errorMessage(error) };
     }
-  }, [bootstrapEmail]);
+  }, []);
 
   const signIn = useCallback(async (email: string, password: string, remember: boolean): Promise<SignInResult> => {
     const normalized = normalizeEmail(email);
@@ -426,7 +420,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<AuthContextValue>(() => ({
     ready,
     needsSetup,
-    bootstrapEmail,
     unavailable,
     session,
     pendingMfa,
@@ -449,7 +442,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     adminResetTotp,
     refreshDirectory,
   }), [
-    ready, needsSetup, bootstrapEmail, unavailable, session, pendingMfa, mfaAttempts, lastEmail, version,
+    ready, needsSetup, unavailable, session, pendingMfa, mfaAttempts, lastEmail, version,
     completeSetup, signIn, verifyMfa, cancelMfa, signOut, changeOwnPassword,
     issueTemporaryPassword, hasCredential, totpStatus, newTotpSecret, enableTotp,
     disableTotp, regenerateBackupCodes, adminResetTotp, refreshDirectory,

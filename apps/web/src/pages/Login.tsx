@@ -11,7 +11,7 @@ import { useApp } from "../store/AppStore";
 import { useAuth } from "../store/AuthStore";
 import { PasswordStrength } from "../components/PasswordStrength";
 import {
-  COMPANY_EMAIL_SUFFIX, DEFAULT_ADMIN_EMAIL,
+  COMPANY_EMAIL_SUFFIX,
 } from "../lib/auth";
 import { formatSecret, otpauthUri, TOTP_PERIOD } from "../lib/totp";
 import { cn } from "../lib/utils";
@@ -381,7 +381,7 @@ function BrandPanel() {
 /* ------------------------------------------------------------------ */
 
 function SetupView() {
-  const { bootstrapEmail, completeSetup, unavailable } = useAuth();
+  const { completeSetup, unavailable } = useAuth();
   const [token, setToken] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -420,9 +420,8 @@ function SetupView() {
         title="Đặt mật khẩu quản trị"
         subtitle={
           <>
-            Hệ thống chưa có mật khẩu cho tài khoản gốc{" "}
-            <strong className="font-semibold text-ink-2">{bootstrapEmail || DEFAULT_ADMIN_EMAIL}</strong>. Tự đặt mật khẩu
-            riêng ngay bây giờ — không có mật khẩu mặc định nào được gieo sẵn.
+            Hệ thống chưa có mật khẩu cho tài khoản quản trị gốc. Tự đặt mật khẩu riêng ngay bây giờ — không có mật
+            khẩu mặc định nào được gieo sẵn.
           </>
         }
       />
@@ -487,8 +486,10 @@ function SetupView() {
 /* ------------------------------------------------------------------ */
 
 function SignInView({ onForgot }: { onForgot: () => void }) {
-  const { signIn, lastEmail, unavailable } = useAuth();
-  const [email, setEmail] = useState(lastEmail || DEFAULT_ADMIN_EMAIL);
+  const { signIn, unavailable } = useAuth();
+  // Luôn để trống: không gợi ý sẵn email của người đăng nhập trước (đặc biệt là
+  // tài khoản quản trị) để không lộ danh tính khi chia sẻ link cho nhân viên.
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [remember, setRemember] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -639,7 +640,8 @@ function MfaEnrollView() {
 
   const user = pendingMfa ? state.users.find((item) => item.id === pendingMfa.userId) : undefined;
   const secret = pendingMfa?.secret ?? "";
-  const email = user?.email ?? DEFAULT_ADMIN_EMAIL;
+  // Không dùng email quản trị làm nhãn dự phòng để tránh lộ danh tính.
+  const email = user?.email ?? "tài khoản nội bộ";
   const backupCodes = pendingMfa?.backupCodes ?? [];
 
   useEffect(() => {
@@ -694,7 +696,7 @@ function MfaEnrollView() {
           title="Đăng ký xác thực hai lớp"
           subtitle={
             <>
-              Tài khoản <strong className="font-semibold text-ink-2">{user?.name ?? email}</strong> bắt buộc dùng 2FA.
+              Tài khoản <strong className="font-semibold text-ink-2">{user?.name ?? "của bạn"}</strong> bắt buộc dùng 2FA.
               Quét mã QR bằng ứng dụng xác thực để hoàn tất đăng nhập.
             </>
           }

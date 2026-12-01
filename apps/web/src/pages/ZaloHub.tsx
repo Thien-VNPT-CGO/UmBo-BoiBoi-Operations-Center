@@ -558,8 +558,8 @@ export default function ZaloHub() {
       } else {
         pendingPrepend.current = null;
         addToast({
-          title: "Đã hết tin cũ",
-          body: "Zalo không còn trả tin cũ hơn cho hội thoại này.",
+          title: "Chưa lấy thêm được tin cũ",
+          body: "Zalo chỉ nhả lịch sử khi điện thoại đang mở Zalo và online. Mở ứng dụng trên điện thoại rồi thử lại, hoặc bấm “Đồng bộ” ở tab Kênh & tài khoản.",
           severity: "P3",
           route: "/zalo-hub",
         });
@@ -613,10 +613,10 @@ export default function ZaloHub() {
       dispatch({ type: "ZALO_SET_MESSAGES", conversationId: fresh.conversationId, messages: fresh.messages });
       setBackfillNote(`Đã tải ${loaded} tin · bộ đệm ${total} tin · ${passes} đợt`);
       addToast({
-        title: loaded > 0 ? `Đã tải thêm ${loaded} tin cũ` : "Không còn tin cũ hơn",
+        title: loaded > 0 ? `Đã tải thêm ${loaded} tin cũ` : "Chưa lấy thêm được tin cũ",
         body: loaded > 0
           ? `Hội thoại này đang giữ ${total} tin trên cầu nối.`
-          : "Zalo không trả thêm tin cũ hơn cho hội thoại này (đã chạm mốc lịch sử Zalo cho phép).",
+          : "Zalo chỉ nhả lịch sử khi điện thoại đang mở Zalo và online (có thể phải bấm xác nhận). Mở Zalo trên điện thoại rồi bấm lại nút này.",
         severity: "P3",
         route: "/zalo-hub",
       });

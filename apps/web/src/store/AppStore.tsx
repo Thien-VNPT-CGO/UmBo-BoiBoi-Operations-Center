@@ -1656,6 +1656,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       requirePermission("zalo.shifts.manage", "Cấu hình ca làm Zalo");
       return false;
     }
+    const member = state.users.find((u) => u.id === input.staffId);
+    if (!member || member.status !== "ACTIVE" || !member.role.includes("Nhân viên chat Zalo")) {
+      addToast({
+        title: "Không xếp ca được",
+        body: "Ca làm chỉ dành cho nhân viên có vai trò “Nhân viên chat Zalo”.",
+        severity: "P2",
+        route: "/zalo-hub",
+      });
+      return false;
+    }
     const shift: ZaloShift = {
       id: input.id ?? uid("ZSHIFT"),
       staffId: input.staffId,

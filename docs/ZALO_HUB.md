@@ -85,6 +85,8 @@ Thiếu quyền, thao tác bị chặn kèm toast và ghi audit `permission.deni
 ### Nhân viên & ca làm
 
 - Danh sách nhân viên, vai trò, số hội thoại đang phụ trách, số ca, trạng thái “Đang trực”.
+- **Chỉ nhân viên có vai trò “Nhân viên chat Zalo” mới có ca làm.** Các vai trò còn lại (Admin, Quản lý kênh
+  Zalo, nhân viên bộ phận khác) không được chọn và không hiển thị ca; ca cũ nếu có cũng bị bỏ qua.
 - Ca làm gồm: nhân viên, kênh áp dụng (bỏ trống = mọi kênh), thứ trong tuần, giờ bắt đầu/kết thúc,
   ghi chú, bật/tắt.
 - **Áp dụng ca:** nhân viên chat có ít nhất một ca đang bật cho kênh đó sẽ **chỉ gửi được tin trong ca**;

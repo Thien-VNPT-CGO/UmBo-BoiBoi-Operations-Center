@@ -164,10 +164,35 @@ export default function ZaloHub() {
       .sort((a, b) => a.name.localeCompare(b.name, "vi")),
     [state.users],
   );
-  const zaloStaff = useMemo(
-    () => staffOptions.filter((s) => s.role.includes("Zalo")),
+  /** Ca làm chỉ dành cho nhân viên có vai trò “Nhân viên chat Zalo”. */
+  const zaloChatStaff = useMemo(
+    () => staffOptions.filter((s) => s.role.includes("Nhân viên chat Zalo")),
     [staffOptions],
   );
+  const zaloChatStaffIds = useMemo(
+    () => new Set(zaloChatStaff.map((s) => s.id)),
+    [zaloChatStaff],
+  );
+  /** Bỏ qua ca cũ (nếu có) của nhân viên không phải chat Zalo. */
+  const zaloShifts = useMemo(
+    () => state.zaloShifts.filter((s) => zaloChatStaffIds.has(s.staffId)),
+    [state.zaloShifts, zaloChatStaffIds],
+  );
+
+  /** Chỉ mở modal ca làm khi đã có nhân viên chat Zalo để xếp ca. */
+  const openShiftEditor = (shift: ZaloShift | null) => {
+    if (zaloChatStaff.length === 0) {
+      addToast({
+        title: "Chưa có nhân viên chat Zalo",
+        body: "Vào M10 · IAM gán vai trò “Nhân viên chat Zalo” trước khi xếp ca. Các vai trò khác không có ca làm.",
+        severity: "P2",
+        route: "/zalo-hub",
+      });
+      return;
+    }
+    setEditingShift(shift);
+    setShiftOpen(true);
+  };
   const userNamesMap = useMemo(
     () => Object.fromEntries(staffOptions.map((s) => [s.id, s.name])),
     [staffOptions],
@@ -277,14 +302,14 @@ export default function ZaloHub() {
   /* ---------------- ca làm của nhân viên chat ---------------- */
   /** Nhân viên chat có ca áp dụng cho kênh này không; nếu có thì chỉ gửi trong ca. */
   const shiftApplies = Boolean(
-    selected && !canViewAll && state.zaloShifts.some((shift) =>
+    selected && !canViewAll && zaloShifts.some((shift) =>
       shift.active &&
       shift.staffId === currentUser.id &&
       (shift.accountIds.length === 0 || shift.accountIds.includes(selected.accountId)),
     ),
   );
   const onShift = !shiftApplies || Boolean(
-    selected && shiftNowFor(state.zaloShifts, currentUser.id, selected.accountId),
+    selected && shiftNowFor(zaloShifts, currentUser.id, selected.accountId),
   );
   const canSendNow = canReply && onShift;
 
@@ -691,7 +716,7 @@ export default function ZaloHub() {
   const tabs = [
     { id: "inbox" as Tab, label: "Hộp thư", count: unreadTotal || undefined },
     { id: "channels" as Tab, label: "Kênh & tài khoản", count: state.zaloAccounts.length || undefined },
-    { id: "team" as Tab, label: "Nhân viên & ca làm", count: state.zaloShifts.length || undefined },
+    { id: "team" as Tab, label: "Nhân viên & ca làm", count: zaloShifts.length || undefined },
     { id: "bridge" as Tab, label: "Cầu nối" },
   ];
 
@@ -1086,7 +1111,7 @@ export default function ZaloHub() {
                   {(() => {
                     const staffId = state.zaloAssignments[selected.id]?.staffId;
                     if (!staffId) return <p className="text-xs text-muted">Chưa phân công nên chưa có ca trực.</p>;
-                    const shift = shiftNowFor(state.zaloShifts, staffId, selected.accountId);
+                    const shift = shiftNowFor(zaloShifts, staffId, selected.accountId);
                     return shift
                       ? <div className="flex items-center gap-1.5 text-xs text-ok"><CheckCircle2 size={12} /> {shift.start}–{shift.end} · đang trong ca</div>
                       : <div className="flex items-center gap-1.5 text-xs text-muted"><Clock size={12} /> Ngoài ca làm đã cấu hình</div>;
@@ -1156,8 +1181,8 @@ export default function ZaloHub() {
       {tab === "team" && (
         <div className="space-y-3">
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <MiniStat label="Nhân viên Zalo" value={String(zaloStaff.length)} icon={Users} tone="info" />
-            <MiniStat label="Ca đang bật" value={String(state.zaloShifts.filter((s) => s.active).length)} icon={CalendarClock} tone="ok" />
+            <MiniStat label="Nhân viên chat Zalo" value={String(zaloChatStaff.length)} icon={Users} tone="info" />
+            <MiniStat label="Ca đang bật" value={String(zaloShifts.filter((s) => s.active).length)} icon={CalendarClock} tone="ok" />
             <MiniStat label="Hội thoại đã gán" value={String(assignedCount)} icon={UserCheck} tone="brand" />
             <MiniStat label="Kênh đang quản lý" value={String(state.zaloAccounts.length)} icon={Smartphone} tone="violet" />
           </div>
@@ -1165,21 +1190,25 @@ export default function ZaloHub() {
           <Card>
             <CardHeader
               title="Ca làm của nhân viên chat"
-              subtitle="Mỗi ca gắn với một nhân viên, một hoặc nhiều kênh Zalo và khung giờ trực."
+              subtitle="Chỉ nhân viên có vai trò “Nhân viên chat Zalo” mới được xếp ca; các vai trò khác không có ca làm."
               icon={CalendarClock}
               right={canManageShifts ? (
-                <button className="btn btn-primary btn-sm" onClick={() => { setEditingShift(null); setShiftOpen(true); }}>
+                <button className="btn btn-primary btn-sm" onClick={() => openShiftEditor(null)}>
                   <Plus size={13} /> Thêm ca làm
                 </button>
               ) : undefined}
             />
             <div className="px-4 pb-4">
-              {state.zaloShifts.length === 0 ? (
+              {zaloShifts.length === 0 ? (
                 <EmptyState
                   icon={Clock}
                   title="Chưa cấu hình ca làm"
-                  desc="Xếp ca để nhân viên biết khung giờ trực và Quản lý kênh theo dõi người phụ trách từng kênh."
-                  action={canManageShifts ? <button className="btn btn-primary btn-sm" onClick={() => { setEditingShift(null); setShiftOpen(true); }}><Plus size={13} /> Thêm ca đầu tiên</button> : undefined}
+                  desc={zaloChatStaff.length === 0
+                    ? "Chưa có nhân viên chat Zalo. Vào M10 · IAM gán vai trò “Nhân viên chat Zalo” rồi quay lại xếp ca."
+                    : "Xếp ca để nhân viên biết khung giờ trực và Quản lý kênh theo dõi người phụ trách từng kênh."}
+                  action={canManageShifts && zaloChatStaff.length > 0
+                    ? <button className="btn btn-primary btn-sm" onClick={() => openShiftEditor(null)}><Plus size={13} /> Thêm ca đầu tiên</button>
+                    : undefined}
                 />
               ) : (
                 <div className="overflow-x-auto">
@@ -1195,7 +1224,7 @@ export default function ZaloHub() {
                       </tr>
                     </thead>
                     <tbody>
-                      {state.zaloShifts.map((shift) => {
+                      {zaloShifts.map((shift) => {
                         const accounts = shift.accountIds
                           .map((id) => state.zaloAccounts.find((a) => a.id === id))
                           .filter((a): a is ZaloAccount => Boolean(a));
@@ -1220,7 +1249,7 @@ export default function ZaloHub() {
                             <td className="py-2.5 text-right">
                               {canManageShifts ? (
                                 <span className="inline-flex gap-1">
-                                  <button className="btn btn-sm btn-ghost" onClick={() => { setEditingShift(shift); setShiftOpen(true); }}><Pencil size={12} /></button>
+                                  <button className="btn btn-sm btn-ghost" onClick={() => openShiftEditor(shift)}><Pencil size={12} /></button>
                                   <button className="btn btn-sm btn-ghost text-danger" onClick={() => zaloDeleteShift(shift.id)}><Trash2 size={12} /></button>
                                 </span>
                               ) : <span className="text-[0.62rem] text-muted">Chỉ xem</span>}
@@ -1244,7 +1273,7 @@ export default function ZaloHub() {
                 </div>
               ) : staffOptions.map((staff) => {
                 const assigned = Object.values(state.zaloAssignments).filter((a) => a.staffId === staff.id).length;
-                const shifts = state.zaloShifts.filter((s) => s.staffId === staff.id && s.active);
+                const shifts = zaloShifts.filter((s) => s.staffId === staff.id && s.active);
                 const onShift = shifts.some((s) => {
                   const now = new Date();
                   const weekday = now.getDay() === 0 ? 7 : now.getDay();
@@ -1302,7 +1331,7 @@ export default function ZaloHub() {
         open={shiftOpen}
         onClose={() => setShiftOpen(false)}
         accounts={state.zaloAccounts}
-        staff={staffOptions.length ? staffOptions : zaloStaff}
+        staff={zaloChatStaff}
         initial={editingShift}
         onSave={(value) => {
           const saved = zaloSaveShift(value);
@@ -2065,17 +2094,23 @@ function ShiftModal({ open, onClose, accounts, staff, initial, onSave, canSave }
       open={open}
       onClose={onClose}
       title={initial ? "Sửa ca làm" : "Thêm ca làm"}
-      subtitle="Ca làm giúp Quản lý kênh biết ai đang trực kênh nào, khung giờ nào."
+      subtitle="Ca làm chỉ áp dụng cho nhân viên có vai trò “Nhân viên chat Zalo”."
       footer={
         <>
           <button className="btn" onClick={onClose}>Hủy</button>
-          <button className="btn btn-primary" onClick={submit} disabled={!canSave}><CheckCircle2 size={14} /> Lưu ca làm</button>
+          <button className="btn btn-primary" onClick={submit} disabled={!canSave || staff.length === 0}><CheckCircle2 size={14} /> Lưu ca làm</button>
         </>
       }
     >
       <div className="space-y-3">
+        {staff.length === 0 && (
+          <div className="rounded-lg border border-warn/40 bg-warn-soft px-3 py-2 text-[0.72rem] leading-relaxed text-ink-2">
+            Chưa có nhân viên chat Zalo. Vào <strong>M10 · IAM</strong> gán vai trò “Nhân viên chat Zalo” rồi mở lại.
+            Các vai trò còn lại không được xếp ca.
+          </div>
+        )}
         <div>
-          <label className="mb-1 block text-xs font-medium text-muted">Nhân viên *</label>
+          <label className="mb-1 block text-xs font-medium text-muted">Nhân viên chat Zalo *</label>
           <select
             className="select"
             value={value.staffId}

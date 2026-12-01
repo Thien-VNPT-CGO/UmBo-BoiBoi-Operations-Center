@@ -140,7 +140,9 @@ const TOTP_DIGITS = 6;
 const TOTP_PERIOD = 30;
 const BACKUP_PEPPER = "umbo-totp-backup-v1";
 const BOOTSTRAP_ID = "U-001";
-const BOOTSTRAP_EMAIL = "admin@umbomilk.local";
+const BOOTSTRAP_EMAIL = "admin@umbomilk.boiboi.vn";
+/** Email quản trị gốc của bản cũ — tự chuyển sang BOOTSTRAP_EMAIL khi nạp kho/đồng bộ. */
+const LEGACY_BOOTSTRAP_EMAIL = "admin@umbomilk.local";
 
 /** Vai trò nhạy cảm — phải khớp `roleDef(...).sensitive` trong src/lib/rbac.ts. */
 const SENSITIVE_ROLES = new Set([
@@ -459,6 +461,16 @@ function emptyDb(): AuthDb {
   };
 }
 
+/** Chuyển email quản trị gốc của bản cũ sang miền mới; trả về true nếu có thay đổi. */
+function migrateLegacyBootstrapEmail(db: AuthDb): boolean {
+  const root = db.users[BOOTSTRAP_ID];
+  if (root && root.email.trim().toLowerCase() === LEGACY_BOOTSTRAP_EMAIL) {
+    root.email = BOOTSTRAP_EMAIL;
+    return true;
+  }
+  return false;
+}
+
 function normalizeDb(raw: unknown): AuthDb {
   const parsed = raw && typeof raw === "object" ? (raw as Partial<AuthDb>) : {};
   const db = emptyDb();
@@ -481,6 +493,7 @@ function normalizeDb(raw: unknown): AuthDb {
   }
   // Tài khoản gốc luôn tồn tại và luôn là quản trị đang hoạt động.
   db.users[BOOTSTRAP_ID] = { ...bootstrapUser(), ...(db.users[BOOTSTRAP_ID] ?? {}), role: "Quản trị hệ thống", status: "ACTIVE" };
+  migrateLegacyBootstrapEmail(db);
   if (parsed.credentials && typeof parsed.credentials === "object") db.credentials = parsed.credentials;
   if (parsed.totp && typeof parsed.totp === "object") db.totp = parsed.totp;
   if (parsed.locks && typeof parsed.locks === "object") db.locks = parsed.locks;
@@ -1202,6 +1215,7 @@ export function authServer(): Plugin {
       status: "ACTIVE",
       mfa: true,
     };
+    migrateLegacyBootstrapEmail(db);
     persist(db);
     sendJson(res, 200, { ok: true, users: Object.values(db.users).map(publicUser) });
   };
@@ -1343,7 +1357,16 @@ export function authServer(): Plugin {
       state.file = join(state.config.dir, "auth.json");
       try {
         if (existsSync(state.file)) {
-          state.db = normalizeDb(JSON.parse(readFileSync(state.file, "utf8")));
+          const parsedFile: unknown = JSON.parse(readFileSync(state.file, "utf8"));
+          const rawRootEmail =
+            parsedFile && typeof parsedFile === "object" && "users" in parsedFile
+              ? (parsedFile as { users?: Record<string, { email?: unknown }> }).users?.[BOOTSTRAP_ID]?.email
+              : undefined;
+          state.db = normalizeDb(parsedFile);
+          // Ghi lại kho để email quản trị gốc cũ được thay bằng miền mới.
+          if (typeof rawRootEmail === "string" && rawRootEmail.trim().toLowerCase() === LEGACY_BOOTSTRAP_EMAIL) {
+            persist(state.db);
+          }
         } else {
           state.db = emptyDb();
         }

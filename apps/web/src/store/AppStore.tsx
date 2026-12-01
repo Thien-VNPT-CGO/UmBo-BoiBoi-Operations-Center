@@ -22,6 +22,7 @@ import {
   type ApprovalLevel, type Permission,
 } from "../lib/rbac";
 import { DEFAULT_BASE_URL, storedBridgeUrl } from "../lib/zaloBridge";
+import { DEFAULT_ADMIN_EMAIL, LEGACY_ADMIN_EMAIL } from "../lib/auth";
 
 export interface ActivityItem {
   id: string;
@@ -154,7 +155,7 @@ type Action =
 const BOOTSTRAP_ADMIN: User = {
   id: "U-001",
   name: "Quản trị hệ thống",
-  email: "admin@umbomilk.local",
+  email: DEFAULT_ADMIN_EMAIL,
   role: "Quản trị hệ thống",
   branch: "Hệ thống",
   mfa: true,
@@ -178,9 +179,15 @@ function loadUsers(): User[] {
       !!u && typeof u === "object" && typeof (u as User).id === "string" && typeof (u as User).role === "string",
     );
     if (list.length === 0) return [BOOTSTRAP_ADMIN];
+    // Tự chuyển email quản trị gốc đã lưu ở bản cũ sang miền mới.
+    const migrated = list.map((u) =>
+      u.id === BOOTSTRAP_ADMIN.id && (u.email ?? "").toLowerCase() === LEGACY_ADMIN_EMAIL
+        ? { ...u, email: DEFAULT_ADMIN_EMAIL }
+        : u,
+    );
     // Luôn phải còn ít nhất một Quản trị hệ thống đang hoạt động.
-    if (!list.some((u) => u.role === "Quản trị hệ thống" && u.status === "ACTIVE")) return [BOOTSTRAP_ADMIN, ...list];
-    return list;
+    if (!migrated.some((u) => u.role === "Quản trị hệ thống" && u.status === "ACTIVE")) return [BOOTSTRAP_ADMIN, ...migrated];
+    return migrated;
   } catch {
     return [BOOTSTRAP_ADMIN];
   }

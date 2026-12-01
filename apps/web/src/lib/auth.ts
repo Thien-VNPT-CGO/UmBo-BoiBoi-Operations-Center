@@ -7,9 +7,6 @@
  * sớm để báo lỗi ngay trong biểu mẫu.
  */
 
-/** Email của tài khoản quản trị gốc (mật khẩu do người triển khai đặt lần đầu). */
-export const DEFAULT_ADMIN_EMAIL = "admin@umbomilk.local";
-
 /**
  * Miền email nội bộ dùng cho mọi tài khoản nhân sự do quản trị cấp.
  *
@@ -20,6 +17,17 @@ export const COMPANY_EMAIL_DOMAIN = "umbomilk.boiboi.vn";
 
 /** Đuôi email mặc định, kèm dấu `@` để ghép trực tiếp. */
 export const COMPANY_EMAIL_SUFFIX = `@${COMPANY_EMAIL_DOMAIN}`;
+
+/** Email của tài khoản quản trị gốc (mật khẩu do người triển khai đặt lần đầu). */
+export const DEFAULT_ADMIN_EMAIL = `admin@${COMPANY_EMAIL_DOMAIN}`;
+
+/**
+ * Email quản trị gốc của bản cũ.
+ *
+ * Chỉ dùng để tự chuyển dữ liệu đã lưu (localStorage, tệp email đăng nhập gần
+ * nhất) sang miền mới; không dùng để đăng nhập.
+ */
+export const LEGACY_ADMIN_EMAIL = "admin@umbomilk.local";
 
 export const PASSWORD_MIN_LENGTH = 8;
 
@@ -62,7 +70,13 @@ export function passwordStrength(password: string): { score: number; label: stri
 export function readLastEmail(): string {
   if (typeof localStorage === "undefined") return "";
   try {
-    return localStorage.getItem(LAST_EMAIL_KEY) ?? "";
+    const stored = localStorage.getItem(LAST_EMAIL_KEY) ?? "";
+    // Tự chuyển email quản trị gốc của bản cũ sang miền mới.
+    if (normalizeEmail(stored) === LEGACY_ADMIN_EMAIL) {
+      localStorage.setItem(LAST_EMAIL_KEY, DEFAULT_ADMIN_EMAIL);
+      return DEFAULT_ADMIN_EMAIL;
+    }
+    return stored;
   } catch {
     return "";
   }

@@ -418,7 +418,7 @@ Panel **“Kết nối Haravan · dữ liệu thật”** hiển thị:
 - `src/components/DataGate.tsx` chặn route khi nguồn chưa có dữ liệu; màn hình khóa nêu rõ nguồn cần, điều kiện và cơ chế tự kích hoạt.
 - Trạng thái được tính lại mỗi khi dữ liệu trong kho thay đổi. Khi Haravan trả bản ghi đầu tiên (đơn/sản phẩm/kiện giao), M01/M02/M06/M28 tự mở mà không cần thao tác tay.
 - Kho trạng thái không còn seed: `orders`, `customers`, `approvals`, `incidents`, `runs`, `notifications`, `shipments`, `audits`, `activity` đều bắt đầu rỗng.
-- Tài khoản khởi tạo duy nhất là **Quản trị hệ thống** (`admin@umbomilk.local`); tài khoản khác do người dùng tạo trong M10, lưu tại `umbo-users-v2`.
+- Tài khoản khởi tạo duy nhất là **Quản trị hệ thống** (`admin@umbomilk.boiboi.vn`); tài khoản khác do người dùng tạo trong M10, lưu tại `umbo-users-v2`.
 - Các phân hệ chưa có bộ nối (tạo vận đơn GHN/GHTK, Zalo, tồn kho, tài chính, AI runtime…) hiển thị trạng thái khóa thay vì số liệu mẫu. M06 đã mở bằng dữ liệu fulfillment Haravan.
 
 ### 9.1 Webhook secret

@@ -318,6 +318,26 @@ td{padding:6px 12px;border-bottom:1px solid #eee}</style>
       return;
     }
 
+    if (req.method === "POST" && path === "/messages/backfill") {
+      const body = await readJson(req);
+      const accountId = body.accountId;
+      const threadId = String(body.threadId ?? "");
+      const threadType = body.threadType === "group" ? "group" : "user";
+      const client = bridge.clients?.get(accountId);
+      if (!client) return sendJson(res, 400, { ok: false, error: "Tài khoản Zalo chưa kết nối trên cầu nối." });
+      await bridge.waitForCipher(client, 20_000);
+      if (!client.live) return sendJson(res, 400, { ok: false, error: "Kênh đang mất kết nối, chờ kết nối lại rồi thử." });
+      const result = await bridge.backfillHistory({
+        accountId,
+        threadId,
+        threadType,
+        rounds: body.rounds,
+        waitMs: body.waitMs,
+      });
+      sendJson(res, 200, { ok: true, ...result });
+      return;
+    }
+
     if (req.method === "POST" && path === "/typing") {
       const body = await readJson(req);
       const ok = await bridge.sendTyping({

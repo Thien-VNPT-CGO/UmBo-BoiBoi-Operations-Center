@@ -166,20 +166,24 @@ Zalo (điện thoại/Web) ⇄ zca-js listener ⇄ apps/zalo-bridge (VPS)
                              localStorage: phân công, ca làm, nhãn kênh
 ```
 
-- Tin mới: listener → chuẩn hoá → lưu bộ đệm → SSE `message` → reducer `ZALO_PUSH_MESSAGE` (sắp theo thời gian, giữ 2000 tin/hội thoại).
+- Tin mới: listener → chuẩn hoá → lưu bộ đệm → SSE `message` → reducer `ZALO_PUSH_MESSAGE` (sắp theo thời gian, giữ 5000 tin/hội thoại).
   Listener bật `selfListen` nên tin do chính tài khoản gửi từ điện thoại/Zalo Web cũng vào hộp thư chung
   (hiện là “Bạn”), tránh thiếu nửa cuộc trò chuyện. `/health` có `messagesReceived`/`lastMessageAt` để kiểm tra kênh realtime.
 - Dự phòng khi SSE bị proxy/mạng chặn: trang M32 tự tải lại tin của hội thoại đang mở mỗi 15 giây (chỉ khi tab đang hiển thị).
 - Tin cũ đẩy bù khi listener kết nối lại (`old_messages`) cũng đi qua cùng pipeline và chống trùng theo `msgId`.
 - **Bù lịch sử hội thoại:** khi hội thoại chưa có tin mà nhận tin đầu tiên, cầu nối gọi
-  `listener.requestOldMessages()` một lần; nút **Tải thêm tin cũ** gọi `POST /messages/older` để xin Zalo
-  gửi lùi thêm khi bộ đệm đã hết (không cần xác nhận trên điện thoại).
-- **Đồng bộ từ điện thoại:** ngay sau khi quét QR, cầu nối tự gọi `syncMessages()` cho **30 ngày**
+  `listener.requestOldMessages()` một lần; nút **Tải thêm tin cũ** gọi `POST /messages/backfill`
+  để cầu nối “cuộn ngược” nhiều lô (mỗi lô chờ `old_messages`, tối đa 4 lô/lần bấm).
+- **Tải toàn bộ lịch sử:** cột thông tin hội thoại có nút **Tải toàn bộ lịch sử** → `POST /messages/backfill`
+  với 20 vòng, lưu tối đa `ZALO_MAX_MESSAGES` tin/hội thoại (mặc định **5000**). Đây là cách duy nhất lấy
+  sâu lịch sử vì Zalo không có API trả toàn bộ kho tin một lần — Zalo Web cũng chỉ nhả dần theo từng mốc.
+- **Đồng bộ từ điện thoại:** ngay sau khi quét QR, cầu nối tự gọi `syncMessages()` cho **90 ngày**
   gần nhất (`ZALO_FIRST_SYNC_DAYS`); các lần sau lấy bù 7 ngày (`ZALO_AUTO_SYNC_DAYS`) nếu quá 6 giờ.
-  Phát SSE `sync` để web hiện tiến độ; kết quả ghi vào bộ đệm và cập nhật tin cuối. Điện thoại phải mở
-  Zalo và có thể phải bấm xác nhận. Lần thành công gần nhất lưu ở `lastSyncedAt`; lỗi lưu ở `syncError`
-  và tự thử lại (lần đầu ~3 phút, các lần sau 2 giờ). Gói đồng bộ nén **zstd**: Node 22.15+ giải nén sẵn,
-  Node cũ hơn cần gói `fzstd` (khai báo trong `apps/zalo-bridge/package.json`).
+  Phát SSE `sync` để web hiện tiến độ; kết quả ghi vào bộ đệm và cập nhật tin cuối. Tin đồng bộ **không**
+  phát từng tin qua SSE (tránh ngập khi có hàng nghìn tin) — web nạp lại hội thoại đang mở khi nhận `sync: done`.
+  Điện thoại phải mở Zalo và có thể phải bấm xác nhận. Lần thành công gần nhất lưu ở `lastSyncedAt`; lỗi lưu ở
+  `syncError` và tự thử lại (lần đầu ~3 phút, các lần sau 2 giờ). Gói đồng bộ nén **zstd**: Node 22.15+ giải nén
+  sẵn, Node cũ hơn cần gói `fzstd` (khai báo trong `apps/zalo-bridge/package.json`).
 - Tin bị thu hồi: SSE `message:removed` → reducer `ZALO_REMOVE_MESSAGE`, đồng thời cập nhật lại tin cuối hội thoại.
 - Gửi tin: web `POST /messages` → zca-js gửi Zalo → trả tin đã chuẩn hoá; SSE cũng phát lại, reducer
   chống trùng theo `id`.
@@ -242,7 +246,11 @@ Các action phân công/ca làm kiểm tra quyền trong cả store và UI.
 - Tin trả lời (trích dẫn) khi gửi từ web chỉ hiển thị phía web; Zalo nhận nội dung văn bản thuần.
 - Ghim tin và “xoá khỏi máy” lưu trên trình duyệt, chưa đẩy lên Zalo.
 - Phân công/ca làm chưa đồng bộ giữa nhiều máy; mỗi trình duyệt giữ bản riêng.
-- Lịch sử phụ thuộc Zalo và thao tác xác nhận trên điện thoại; không phải kho lưu trữ vĩnh viễn.
+- Zalo **không có API trả toàn bộ kho lịch sử**: `syncMessages` chỉ nhả vùng gần đây và cần điện thoại xác nhận;
+  tin cũ sâu hơn phải “cuộn ngược” từng mốc bằng `requestOldMessages`. Vì vậy hội thoại mới mở có thể chỉ vài tin —
+  bấm **Tải toàn bộ lịch sử** trong cột thông tin (hoặc kéo lên tới nút **Tải thêm tin cũ**) để lấy sâu dần.
+- Bộ đệm giới hạn `ZALO_MAX_MESSAGES` tin/hội thoại (mặc định 5000). Muốn giữ nhiều hơn, đặt biến môi trường
+  này khi chạy cầu nối (tối đa 20000) — tệp `.data/state.json` sẽ lớn tương ứng.
 - Chưa có thông báo đẩy khi tab đóng; chỉ cập nhật khi trang mở và SSE còn sống.
 - Một cầu nối dùng chung cho cả công ty; chưa hỗ trợ nhiều cầu nối/load-balancing. Cầu nối cục bộ
   trên từng máy vẫn chạy được nếu máy chủ không đặt `ZALO_BRIDGE_URL`.

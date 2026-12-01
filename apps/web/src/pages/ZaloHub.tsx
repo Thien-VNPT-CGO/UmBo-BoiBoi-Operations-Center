@@ -10,7 +10,7 @@ import { Card, CardHeader, ConfirmDialog, EmptyState, Modal, Tabs, ToneChip, Tog
 import { useApp } from "../store/AppStore";
 import { cn, fmtTime, initials, timeAgo } from "../lib/utils";
 import {
-  bridgeAccounts, bridgeCancelLogin, bridgeConversations, bridgeHealth, bridgeLoginState, bridgeLogout,
+  bridgeAccounts, bridgeBackfill, bridgeCancelLogin, bridgeConversations, bridgeHealth, bridgeLoginState, bridgeLogout,
   bridgeMarkRead, bridgeMessages, bridgeOlder, bridgeRecall, bridgeRefresh, bridgeSend, bridgeSendAttachment,
   bridgeStartLogin, bridgeSyncHistory,
   bridgeTyping, bridgeEvents, bridgeStateFromError, storeBridgeUrl, storeBridgeToken,
@@ -52,9 +52,9 @@ const CONV_FILTER_TABS: { id: "all" | "unread" | "assigned"; label: string }[] =
   { id: "assigned", label: "Phân công" },
 ];
 
-/** Số tin tối đa tải mỗi lần xem (bộ đệm cầu nối giữ tối đa 2000 tin/hội thoại). */
+/** Số tin tối đa tải mỗi lần xem (bộ đệm cầu nối giữ tối đa 5000 tin/hội thoại). */
 const MESSAGE_PAGE = 150;
-const MAX_VIEW_MESSAGES = 2000;
+const MAX_VIEW_MESSAGES = 5000;
 
 interface StaffOption {
   id: string;
@@ -155,6 +155,9 @@ export default function ZaloHub() {
   const [showInfo, setShowInfo] = useState(true);
   /** Tin nhắn đã xoá khỏi máy (không ảnh hưởng Zalo). */
   const [hiddenIds, setHiddenIds] = useState<Record<string, true>>({});
+  /** Đang kéo sâu lịch sử cũ của hội thoại đang mở. */
+  const [backfillBusy, setBackfillBusy] = useState(false);
+  const [backfillNote, setBackfillNote] = useState("");
   /** Ô chọn tệp ẩn của nút “Đính kèm”. */
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [qrOpen, setQrOpen] = useState(false);
@@ -530,22 +533,33 @@ export default function ZaloHub() {
       setMsgView({ id: selected.id, limit: Math.min(MAX_VIEW_MESSAGES, msgLimit + 300) });
       return;
     }
-    // Đã hết bộ đệm cục bộ: xin Zalo gửi bù tin cũ hơn (về qua SSE).
-    const oldest = messages[0];
+    // Đã hết bộ đệm cục bộ: cầu nối "cuộn ngược" thêm vài lô tin cũ từ Zalo.
     setOlderBusy(true);
     try {
-      await bridgeOlder({
+      const result = await bridgeBackfill({
         accountId: selected.accountId,
         threadId: selected.threadId,
         threadType: selected.threadType,
-        lastMsgId: oldest?.msgId || undefined,
+        rounds: 4,
       }, bridgeUrl);
-      addToast({
-        title: "Đang tải tin cũ từ Zalo",
-        body: "Tin cũ hơn sẽ xuất hiện ngay khi Zalo gửi về.",
-        severity: "P3",
-        route: "/zalo-hub",
-      });
+      if (result.loaded > 0) {
+        const fresh = await bridgeMessages(selected.accountId, selected.threadId, Math.max(msgLimit, 300), bridgeUrl);
+        dispatch({ type: "ZALO_SET_MESSAGES", conversationId: fresh.conversationId, messages: fresh.messages });
+        addToast({
+          title: `Đã tải thêm ${result.loaded} tin cũ`,
+          body: "Cuộn lên để xem tiếp, hoặc bấm “Tải toàn bộ lịch sử” trong cột thông tin.",
+          severity: "P3",
+          route: "/zalo-hub",
+        });
+      } else {
+        pendingPrepend.current = null;
+        addToast({
+          title: "Đã hết tin cũ",
+          body: "Zalo không còn trả tin cũ hơn cho hội thoại này.",
+          severity: "P3",
+          route: "/zalo-hub",
+        });
+      }
     } catch (error) {
       pendingPrepend.current = null;
       addToast({
@@ -556,6 +570,46 @@ export default function ZaloHub() {
       });
     } finally {
       setOlderBusy(false);
+    }
+  };
+
+  /**
+   * Kéo sâu lịch sử của hội thoại đang mở: mỗi vòng cầu nối xin Zalo một lô tin
+   * cũ hơn mốc cũ nhất, giống thao tác cuộn ngược nhiều lần trong Zalo Web.
+   */
+  const runBackfill = async (rounds = 15) => {
+    if (!selected || backfillBusy) return;
+    setBackfillBusy(true);
+    setBackfillNote("Đang xin Zalo gửi tin cũ…");
+    try {
+      const result = await bridgeBackfill({
+        accountId: selected.accountId,
+        threadId: selected.threadId,
+        threadType: selected.threadType,
+        rounds,
+      }, bridgeUrl);
+      setBackfillNote(`Đã tải ${result.loaded} tin · bộ đệm ${result.total} tin`);
+      // Nạp lại toàn bộ cửa sổ tin để thứ tự và nội dung khớp bộ đệm cầu nối.
+      const fresh = await bridgeMessages(selected.accountId, selected.threadId, Math.max(msgLimit, 300), bridgeUrl);
+      dispatch({ type: "ZALO_SET_MESSAGES", conversationId: fresh.conversationId, messages: fresh.messages });
+      addToast({
+        title: result.loaded > 0 ? `Đã tải thêm ${result.loaded} tin cũ` : "Không còn tin cũ hơn",
+        body: result.loaded > 0
+          ? `Hội thoại này đang giữ ${result.total} tin trên cầu nối.`
+          : "Zalo không trả thêm tin cũ hơn cho hội thoại này (đã chạm mốc lịch sử Zalo cho phép).",
+        severity: "P3",
+        route: "/zalo-hub",
+      });
+    } catch (error) {
+      setBackfillNote("");
+      addToast({
+        title: "Không tải được lịch sử cũ",
+        body: error instanceof Error ? error.message : String(error),
+        severity: "P2",
+        route: "/zalo-hub",
+      });
+    } finally {
+      setBackfillBusy(false);
     }
   };
 
@@ -1426,6 +1480,23 @@ export default function ZaloHub() {
                       </button>
                     ))}
                   </div>
+                </div>
+
+                <div>
+                  <p className="zw-info-label">Lịch sử hội thoại</p>
+                  <div className="zw-info-box flex items-center">
+                    <History size={13} className="text-brand" />
+                    <span className="min-w-0 flex-1 truncate">{messages.length} tin trong bộ đệm cầu nối</span>
+                  </div>
+                  <button
+                    className="zw-btn is-primary"
+                    disabled={backfillBusy}
+                    onClick={() => { void runBackfill(20); }}
+                  >
+                    {backfillBusy ? <Loader2 size={12} className="animate-spin" /> : <History size={12} />}
+                    {backfillBusy ? "Đang tải lịch sử…" : "Tải toàn bộ lịch sử"}
+                  </button>
+                  {backfillNote && <p className="zw-info-sub mt-1">{backfillNote}</p>}
                 </div>
 
                 <div>

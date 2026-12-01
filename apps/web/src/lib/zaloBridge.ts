@@ -127,12 +127,15 @@ async function offlineError(baseUrl: string): Promise<ZaloBridgeError> {
   );
 }
 
-async function request<T>(path: string, init?: RequestInit, baseUrl = ZALO_BRIDGE_URL): Promise<T> {
+async function request<T>(path: string, init?: RequestInit, baseUrl = ZALO_BRIDGE_URL, timeoutMs = 25_000): Promise<T> {
   const token = bridgeToken();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   let response: Response;
   try {
     response = await fetch(`${baseUrl}${path}`, {
       ...init,
+      signal: init?.signal ?? controller.signal,
       headers: {
         Accept: "application/json",
         // Chỉ gửi Content-Type khi có body: GET không cần và tránh preflight thừa.
@@ -142,7 +145,12 @@ async function request<T>(path: string, init?: RequestInit, baseUrl = ZALO_BRIDG
       },
     });
   } catch {
+    if (controller.signal.aborted) {
+      throw new Error("Cầu nối phản hồi quá lâu. Kiểm tra cửa sổ cầu nối Zalo rồi thử lại.");
+    }
     throw await offlineError(baseUrl);
+  } finally {
+    clearTimeout(timer);
   }
   const text = await response.text();
   let data: unknown = null;
@@ -188,6 +196,30 @@ export function bridgeOlder(input: {
     method: "POST",
     body: JSON.stringify(input),
   }, baseUrl);
+}
+
+/**
+ * Kéo sâu lịch sử của một hội thoại: cầu nối "cuộn ngược" nhiều lần như Zalo Web
+ * để lấy thêm tin cũ (mỗi vòng một lô, dừng khi hết hoặc đạt `rounds`).
+ */
+export function bridgeBackfill(input: {
+  accountId: string;
+  threadId: string;
+  threadType: ZaloThreadType;
+  rounds?: number;
+  waitMs?: number;
+}, baseUrl = ZALO_BRIDGE_URL) {
+  return request<{
+    ok: true;
+    conversationId: string;
+    loaded: number;
+    total: number;
+    rounds: number;
+    conversation?: ZaloConversation | null;
+  }>("/messages/backfill", {
+    method: "POST",
+    body: JSON.stringify(input),
+  }, baseUrl, 180_000);
 }
 
 export function bridgeSend(input: {

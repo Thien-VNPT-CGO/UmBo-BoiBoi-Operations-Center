@@ -205,6 +205,16 @@ export function getMessages(conversationId, limit = 100) {
   return list.slice(-size);
 }
 
+/** Số tin đang giữ trong bộ đệm của một hội thoại. */
+export function countMessages(conversationId) {
+  return (state.messages[conversationId] ?? []).length;
+}
+
+/** Tin cũ nhất trong bộ đệm — dùng làm mốc xin Zalo gửi bù lịch sử sâu hơn. */
+export function oldestMessage(conversationId) {
+  return (state.messages[conversationId] ?? [])[0] ?? null;
+}
+
 export function appendMessage(message) {
   const key = message.conversationId;
   const list = state.messages[key] ?? [];

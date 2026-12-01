@@ -2,7 +2,7 @@ import { Zalo, ThreadType } from "zca-js";
 import {
   AUTO_SYNC, AUTO_SYNC_CONFIRM_TIMEOUT_MS, AUTO_SYNC_DAYS, AUTO_SYNC_HOURS, AUTO_SYNC_RETRY_HOURS,
   BACKFILL_ON_MESSAGE, FIRST_SYNC_CONFIRM_TIMEOUT_MS, FIRST_SYNC_DAYS, MAX_SYNC_DAYS,
-  MAX_CONVERSATIONS, USER_AGENT,
+  MAX_CONVERSATIONS, MAX_MESSAGES_PER_THREAD, USER_AGENT,
 } from "./config.mjs";
 import {
   normalizeMessage, normalizeSyncedMessage, conversationIdOf, snippetOf,
@@ -549,14 +549,17 @@ export class ZaloBridge {
       message: normalized,
     });
 
-    // Luôn phát broadcast kể cả tin cũ (fromOld) để web cập nhật real-time
-    this.broadcast("message", {
-      accountId: account.id,
-      conversationId: conversation.id,
-      message: normalized,
-      conversation,
-      fromOld,
-    });
+    // Tin cũ (đồng bộ/đẩy bù) chỉ ghi vào bộ đệm: phát từng tin sẽ làm ngập SSE
+    // khi lịch sử có hàng nghìn tin. Web nạp lại khi đồng bộ xong hoặc khi mở hội thoại.
+    if (!fromOld) {
+      this.broadcast("message", {
+        accountId: account.id,
+        conversationId: conversation.id,
+        message: normalized,
+        conversation,
+        fromOld,
+      });
+    }
 
     // Hội thoại chưa có tin nào trước đó: xin Zalo gửi bù lịch sử gần nhất một lần.
     if (!fromOld && BACKFILL_ON_MESSAGE) this.backfillThread(account, threadId, threadType, normalized);
@@ -569,8 +572,8 @@ export class ZaloBridge {
   backfillThread(account, threadId, threadType, message) {
     const key = `${account.id}:${threadId}`;
     if (this.backfilled.has(key)) return;
-    const before = store.getMessages(conversationIdOf(account.id, threadId), 2);
-    if (before.length > 1) return; // đã có lịch sử trong bộ đệm
+    const before = store.getMessages(conversationIdOf(account.id, threadId), 40);
+    if (before.length >= 40) return; // bộ đệm đã có lịch sử, không xin thêm tự động
     this.backfilled.add(key);
     const client = this.clients.get(account.id);
     if (!client?.api?.listener || !client.live) return;
@@ -591,6 +594,67 @@ export class ZaloBridge {
     const type = threadType === "group" ? ThreadType.Group : ThreadType.User;
     client.api.listener.requestOldMessages(type, lastMsgId || null);
     return true;
+  }
+
+  /**
+   * Lấy sâu lịch sử một hội thoại bằng cách "cuộn ngược" nhiều lần — giống hệt
+   * thao tác kéo lên trong Zalo Web. Mỗi vòng xin Zalo một lô tin cũ hơn mốc
+   * cũ nhất đang có, chờ `old_messages` về rồi lặp tiếp tới khi hết hoặc đủ.
+   *
+   * Zalo không có API trả toàn bộ kho lịch sử một lần: tin nằm trên máy/điện thoại
+   * và server chỉ nhả dần theo từng mốc, nên đây là cách duy nhất để lấy sâu.
+   */
+  async backfillHistory({ accountId, threadId, threadType, rounds = 12, waitMs = 3000 }) {
+    const client = this.clients.get(accountId);
+    if (!client) throw new Error("Tài khoản Zalo chưa kết nối trên cầu nối.");
+    if (!client.live) throw new Error("Kênh đang mất kết nối, chờ kết nối lại rồi thử.");
+    const conversationId = conversationIdOf(accountId, threadId);
+    const type = threadType === "group" ? ThreadType.Group : ThreadType.User;
+    const maxRounds = Math.max(1, Math.min(Number(rounds) || 12, 80));
+    const wait = Math.max(800, Math.min(Number(waitMs) || 3000, 8000));
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    let loaded = 0;
+    let idle = 0;
+    let round = 0;
+    for (; round < maxRounds; round += 1) {
+      if (store.countMessages(conversationId) >= MAX_MESSAGES_PER_THREAD) break;
+      const oldest = store.oldestMessage(conversationId);
+      const cursor = oldest?.msgId || oldest?.cliMsgId || null;
+      const before = store.countMessages(conversationId);
+      client.api.listener.requestOldMessages(type, cursor);
+      // Zalo trả bất đồng bộ qua sự kiện `old_messages`; chờ tới khi bộ đệm tăng.
+      let waited = 0;
+      let count = before;
+      while (waited < wait) {
+        await sleep(250);
+        waited += 250;
+        count = store.countMessages(conversationId);
+        if (count > before) break;
+      }
+      const gained = count - before;
+      loaded += gained;
+      this.broadcast("backfill", {
+        accountId, conversationId, threadId, round: round + 1, rounds: maxRounds,
+        loaded, total: count,
+      });
+      if (gained === 0) {
+        idle += 1;
+        // Hai vòng liên tiếp không có tin mới: đã chạm đáy lịch sử.
+        if (idle >= 2) break;
+      } else {
+        idle = 0;
+      }
+      await sleep(350);
+    }
+
+    return {
+      conversationId,
+      loaded,
+      total: store.countMessages(conversationId),
+      rounds: round,
+      conversation: store.getConversation(conversationId),
+    };
   }
 
   async sendText({ accountId, threadId, threadType, text }) {
@@ -878,14 +942,6 @@ export class ZaloBridge {
           if (store.hasMessage(normalized.conversationId, normalized.id, normalized.msgId || normalized.cliMsgId)) continue;
           store.appendMessage(normalized);
           count += 1;
-          // Phát từng tin nhắn qua SSE để web cập nhật real-time trong lúc đồng bộ
-          this.broadcast("message", {
-            accountId,
-            conversationId: normalized.conversationId,
-            message: normalized,
-            conversation,
-            fromSync: true,
-          });
         }
         const list = store.getMessages(convId, 1);
         const last = list[list.length - 1];

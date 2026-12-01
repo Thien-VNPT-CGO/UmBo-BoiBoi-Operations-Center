@@ -43,7 +43,7 @@ export function isOriginAllowed(origin) {
 }
 
 /** Số tin nhắn giữ lại cho mỗi hội thoại trong bộ đệm cục bộ. */
-export const MAX_MESSAGES_PER_THREAD = Math.max(100, Math.min(Number(process.env.ZALO_MAX_MESSAGES || 2000) || 2000, 10000));
+export const MAX_MESSAGES_PER_THREAD = Math.max(100, Math.min(Number(process.env.ZALO_MAX_MESSAGES || 5000) || 5000, 20000));
 
 /** Số hội thoại tối đa nạp từ danh bạ (tránh tài khoản có hàng nghìn bạn). */
 export const MAX_CONVERSATIONS = 800;
@@ -56,7 +56,7 @@ export const AUTO_SYNC = process.env.ZALO_AUTO_SYNC !== "0";
 /** Số ngày đồng bộ định kỳ cho kênh đã từng đồng bộ. */
 export const AUTO_SYNC_DAYS = Math.max(1, Math.min(Number(process.env.ZALO_AUTO_SYNC_DAYS || 7) || 7, 365));
 /** Lần đồng bộ đầu tiên ngay sau khi quét QR: lấy lùi sâu hơn để có dữ liệu cũ. */
-export const FIRST_SYNC_DAYS = Math.max(1, Math.min(Number(process.env.ZALO_FIRST_SYNC_DAYS || 30) || 30, 3650));
+export const FIRST_SYNC_DAYS = Math.max(1, Math.min(Number(process.env.ZALO_FIRST_SYNC_DAYS || 90) || 90, 3650));
 /** Giới hạn số ngày cho một yêu cầu đồng bộ (thủ công hoặc tự động). */
 export const MAX_SYNC_DAYS = Math.max(1, Math.min(Number(process.env.ZALO_MAX_SYNC_DAYS || 365) || 365, 3650));
 export const AUTO_SYNC_HOURS = Math.max(1, Math.min(Number(process.env.ZALO_AUTO_SYNC_HOURS || 6) || 6, 168));

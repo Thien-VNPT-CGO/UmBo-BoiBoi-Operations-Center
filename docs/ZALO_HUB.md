@@ -163,6 +163,9 @@ Zalo (điện thoại/Web) ⇄ zca-js listener ⇄ apps/zalo-bridge (VPS)
 ```
 
 - Tin mới: listener → chuẩn hoá → lưu bộ đệm → SSE `message` → reducer `ZALO_PUSH_MESSAGE` (sắp theo thời gian, giữ 2000 tin/hội thoại).
+  Listener bật `selfListen` nên tin do chính tài khoản gửi từ điện thoại/Zalo Web cũng vào hộp thư chung
+  (hiện là “Bạn”), tránh thiếu nửa cuộc trò chuyện. `/health` có `messagesReceived`/`lastMessageAt` để kiểm tra kênh realtime.
+- Dự phòng khi SSE bị proxy/mạng chặn: trang M32 tự tải lại tin của hội thoại đang mở mỗi 15 giây (chỉ khi tab đang hiển thị).
 - Tin cũ đẩy bù khi listener kết nối lại (`old_messages`) cũng đi qua cùng pipeline và chống trùng theo `msgId`.
 - **Bù lịch sử hội thoại:** khi hội thoại chưa có tin mà nhận tin đầu tiên, cầu nối gọi
   `listener.requestOldMessages()` một lần; nút **Tải thêm tin cũ** gọi `POST /messages/older` để xin Zalo
@@ -171,7 +174,8 @@ Zalo (điện thoại/Web) ⇄ zca-js listener ⇄ apps/zalo-bridge (VPS)
   gần nhất (`ZALO_FIRST_SYNC_DAYS`); các lần sau lấy bù 7 ngày (`ZALO_AUTO_SYNC_DAYS`) nếu quá 6 giờ.
   Phát SSE `sync` để web hiện tiến độ; kết quả ghi vào bộ đệm và cập nhật tin cuối. Điện thoại phải mở
   Zalo và có thể phải bấm xác nhận. Lần thành công gần nhất lưu ở `lastSyncedAt`; lỗi lưu ở `syncError`
-  và tự thử lại (lần đầu ~3 phút, các lần sau 2 giờ).
+  và tự thử lại (lần đầu ~3 phút, các lần sau 2 giờ). Gói đồng bộ nén **zstd**: Node 22.15+ giải nén sẵn,
+  Node cũ hơn cần gói `fzstd` (khai báo trong `apps/zalo-bridge/package.json`).
 - Tin bị thu hồi: SSE `message:removed` → reducer `ZALO_REMOVE_MESSAGE`, đồng thời cập nhật lại tin cuối hội thoại.
 - Gửi tin: web `POST /messages` → zca-js gửi Zalo → trả tin đã chuẩn hoá; SSE cũng phát lại, reducer
   chống trùng theo `id`.

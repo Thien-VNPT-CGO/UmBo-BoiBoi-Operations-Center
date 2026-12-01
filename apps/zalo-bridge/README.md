@@ -23,7 +23,9 @@ Có hai cách triển khai:
 
 ## Yêu cầu
 
-- Node.js **20+**
+- Node.js **20+** (khuyến nghị 22.15+). Gói đồng bộ lịch sử Zalo nén bằng **zstd**: Node 22.15+ giải
+  nén sẵn, Node cũ hơn dùng gói `fzstd` (đã khai báo trong `package.json`, `npm install`/`npm ci` tự cài).
+  Thiếu cả hai thì mọi lần **Đồng bộ** đều báo lỗi zstd — xem mục Xử lý sự cố.
 - Một tài khoản Zalo cá nhân trên điện thoại để quét QR
 - Trình duyệt chạy web app (cùng máy nếu chạy cầu nối cục bộ)
 
@@ -206,6 +208,8 @@ Lần đồng bộ đầu lỗi được thử lại sau ~3 phút; các lần sa
 | Kênh chuyển “Mất kết nối” | Cầu nối tự đăng nhập lại bằng cookie đã lưu (5 lần, giãn 15 giây → 5 phút). Nếu vẫn `EXPIRED`, quét QR lại |
 | Không thấy hội thoại | Bấm **Làm mới** ở tab Kênh; kiểm tra tài khoản còn `CONNECTED` |
 | Thiếu tin cũ | Bấm **Đồng bộ** (14 ngày), xác nhận trên điện thoại |
+| Đồng bộ báo lỗi “cannot decompress zstd” | Máy chạy cầu nối thiếu bộ giải nén zstd: chạy `npm install` trong `apps/zalo-bridge` (cài `fzstd`) hoặc nâng Node lên 22.15+. Log khởi động in dòng `Giải nén zstd: …` để xác nhận |
+| Tin mới không hiện dù Zalo có tin | Xem `/health` có `messagesReceived` tăng không; nếu đứng yên, kiểm tra log listener và `ZALO_DEBUG=1`. Web còn tự tải lại hội thoại đang mở mỗi 15 giây khi SSE bị chặn |
 | Gửi tin lỗi | Kiểm tra listener còn sống; thử gửi trên Zalo Web điện thoại để loại trừ khoá tài khoản |
 
 ## Cấu trúc mã

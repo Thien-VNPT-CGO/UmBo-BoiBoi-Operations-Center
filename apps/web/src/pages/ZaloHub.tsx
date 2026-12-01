@@ -1220,6 +1220,7 @@ export default function ZaloHub() {
                     </p>
                   </div>
                   <div className="zw-chat-tools flex items-center">
+                    <span className="zw-head-divider" aria-hidden />
                     <AssignmentPill
                       conversationId={selected.id}
                       assignment={state.zaloAssignments[selected.id]}
@@ -1342,9 +1343,9 @@ export default function ZaloHub() {
                       </p>
                     </div>
                   ) : (
-                    <div>
+                    <div className="zw-thread-inner">
                       {messages.length > 0 && (
-                        <div className="mb-2 flex justify-center">
+                        <div className="zw-load-older">
                           <button className="zw-btn" onClick={() => { void loadOlder(); }} disabled={olderBusy}>
                             {olderBusy ? <Loader2 size={12} className="animate-spin" /> : <History size={12} />}
                             {olderBusy ? "Đang tải từ Zalo…" : "Tải thêm tin cũ"}
@@ -1353,8 +1354,12 @@ export default function ZaloHub() {
                       )}
                       {messages.map((message, index) => {
                         const previous = index > 0 ? messages[index - 1] : null;
+                        const next = index < messages.length - 1 ? messages[index + 1] : null;
                         const showDay = !previous || dayKey(previous.ts) !== dayKey(message.ts);
                         const sameSender = previous && previous.senderId === message.senderId && message.ts - previous.ts < 5 * 60_000;
+                        const nextInGroup = Boolean(next && next.senderId === message.senderId
+                          && next.ts - message.ts < 5 * 60_000
+                          && dayKey(next.ts) === dayKey(message.ts));
                         const messageReactions = reactionsByMessage[message.id] ?? [];
                         const isSelf = message.isSelf;
                         const status = message.status ?? (isSelf ? "read" : undefined);
@@ -1377,6 +1382,7 @@ export default function ZaloHub() {
                             <MessageBubble
                               message={message}
                               compact={Boolean(sameSender && !showDay)}
+                              groupEnd={!nextInGroup}
                               threadType={selected.threadType}
                               conversationName={selected.name}
                               onOpenImage={openImage}
@@ -1447,27 +1453,7 @@ export default function ZaloHub() {
                       </button>
                     </div>
                   )}
-                  <div className="zw-composer-row flex items-end">
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      className="hidden"
-                      onChange={(event) => {
-                        const file = event.target.files?.[0];
-                        event.target.value = "";
-                        if (file) void sendAttachment(file);
-                      }}
-                    />
-                    <ChatToolbar
-                      disabled={!canSendNow}
-                      onAddImage={handleAddImage}
-                      onAddSticker={handleAddSticker}
-                      onOpenEmoji={() => setEmojiPickerOpen(true)}
-                      onOpenAttachment={() => fileInputRef.current?.click()}
-                      emojiPickerOpen={emojiPickerOpen}
-                      onCloseEmoji={() => setEmojiPickerOpen(false)}
-                      onEmojiSelect={handleEmojiSelect}
-                    />
+                  <div className="zw-compose-box">
                     <textarea
                       className="zw-input"
                       rows={1}
@@ -1491,7 +1477,29 @@ export default function ZaloHub() {
                       {sending ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
                     </button>
                   </div>
-                  <p className="zw-note">Enter để gửi · Shift+Enter xuống dòng · Nhấn chuột phải vào tin nhắn để thao tác thêm.</p>
+                  <div className="zw-compose-tools">
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      className="hidden"
+                      onChange={(event) => {
+                        const file = event.target.files?.[0];
+                        event.target.value = "";
+                        if (file) void sendAttachment(file);
+                      }}
+                    />
+                    <ChatToolbar
+                      disabled={!canSendNow}
+                      onAddImage={handleAddImage}
+                      onAddSticker={handleAddSticker}
+                      onOpenEmoji={() => setEmojiPickerOpen(true)}
+                      onOpenAttachment={() => fileInputRef.current?.click()}
+                      emojiPickerOpen={emojiPickerOpen}
+                      onCloseEmoji={() => setEmojiPickerOpen(false)}
+                      onEmojiSelect={handleEmojiSelect}
+                    />
+                    <span className="zw-compose-hint">Enter để gửi · Shift+Enter xuống dòng</span>
+                  </div>
                 </div>
               </>
             )}
@@ -2084,8 +2092,8 @@ function QuickReactions({ onPick }: { onPick: (emoji: string) => void }) {
   );
 }
 
-function MessageBubble({ message, compact, threadType, conversationName, actions, onOpenImage }: {
-  message: ZaloMessage; compact: boolean; threadType: "user" | "group"; conversationName: string;
+function MessageBubble({ message, compact, groupEnd, threadType, conversationName, actions, onOpenImage }: {
+  message: ZaloMessage; compact: boolean; groupEnd: boolean; threadType: "user" | "group"; conversationName: string;
   actions?: React.ReactNode; onOpenImage?: (url?: string) => void;
 }) {
   const self = message.isSelf;
@@ -2094,9 +2102,9 @@ function MessageBubble({ message, compact, threadType, conversationName, actions
     && message.attachments.length > 0
     && message.attachments.every((a) => a.kind === "image" || a.kind === "video" || a.kind === "sticker");
   return (
-    <div className={cn("zw-msg flex items-end", self ? "is-self justify-end" : "justify-start", compact && "is-compact")}>
+    <div className={cn("zw-msg", self ? "is-self justify-end" : "is-peer justify-start", compact && "is-compact", groupEnd && "is-group-end")}>
       {!self && (
-        <span className={cn("zw-msg-avatar", compact && "is-hidden")}>
+        <span className={cn("zw-msg-avatar", !groupEnd && "is-hidden")}>
           {initials(message.senderName || "?")}
         </span>
       )}

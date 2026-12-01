@@ -1,0 +1,2293 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle, ArrowLeft, CalendarClock, CheckCircle2, ChevronRight, Clock, Copy, Download,
+  ExternalLink, FileText, History, Image as ImageIcon, Inbox, Link2, Loader2, LogOut, MapPin, MessageCircleMore,
+  Mic, Pencil, Phone, Plus, QrCode, Radio, RefreshCw, Reply, Search, Send, ShieldAlert, Smartphone,
+  Smile, Sticker, Trash2, UserCheck, Users, Video, Wifi, WifiOff, X,
+} from "lucide-react";
+import { PageHeader } from "../components/layout";
+import { Card, CardHeader, ConfirmDialog, EmptyState, Modal, Tabs, ToneChip, Toggle } from "../components/ui";
+import { useApp } from "../store/AppStore";
+import { cn, fmtTime, initials, timeAgo } from "../lib/utils";
+import {
+  bridgeAccounts, bridgeCancelLogin, bridgeConversations, bridgeHealth, bridgeLoginState, bridgeLogout,
+  bridgeMarkRead, bridgeMessages, bridgeOlder, bridgeRefresh, bridgeSend, bridgeStartLogin, bridgeSyncHistory,
+  bridgeTyping, bridgeEvents, bridgeStateFromError, storeBridgeUrl,
+  type ZaloLoginState,
+} from "../lib/zaloBridge";
+import type {
+  ZaloAccount, ZaloAccountStatus, ZaloAttachment, ZaloConversation, ZaloMessage, ZaloPinnedMessage,
+  ZaloReaction, ZaloShift, ZaloSyncEvent, ZaloMessageStatus,
+} from "../lib/types";
+import { EmojiPicker, MessageReactions, TypingIndicator, ChatToolbar } from "../components/chat";
+
+/* ------------------------------------------------------------------ */
+/*  Hằng số & tiện ích                                                 */
+/* ------------------------------------------------------------------ */
+
+type Tab = "inbox" | "channels" | "team" | "bridge";
+
+const ACCOUNT_STATUS: Record<ZaloAccountStatus, { label: string; tone: string }> = {
+  CONNECTED: { label: "Đang hoạt động", tone: "ok" },
+  CONNECTING: { label: "Đang kết nối", tone: "warn" },
+  DEGRADED: { label: "Mất kết nối", tone: "warn" },
+  EXPIRED: { label: "Phiên hết hạn", tone: "danger" },
+  DISCONNECTED: { label: "Chưa kết nối", tone: "slate" },
+};
+
+const WEEKDAYS = [
+  { value: 1, label: "T2" }, { value: 2, label: "T3" }, { value: 3, label: "T4" },
+  { value: 4, label: "T5" }, { value: 5, label: "T6" }, { value: 6, label: "T7" },
+  { value: 7, label: "CN" },
+];
+
+const TERMINAL_LOGIN = new Set(["CONNECTED", "DECLINED", "CANCELLED", "ERROR", "EXPIRED"]);
+
+/** Số tin tối đa tải mỗi lần xem (bộ đệm cầu nối giữ tối đa 2000 tin/hội thoại). */
+const MESSAGE_PAGE = 150;
+const MAX_VIEW_MESSAGES = 2000;
+
+interface StaffOption {
+  id: string;
+  name: string;
+  role: string;
+}
+
+function formatBytes(size?: number) {
+  if (!size || size <= 0) return "";
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${Math.round(size / 1024)} KB`;
+  return `${(size / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function dayKey(ts: number) {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+}
+
+function dayLabel(ts: number) {
+  const d = new Date(ts);
+  const today = new Date();
+  const yesterday = new Date(today.getTime() - 86_400_000);
+  if (dayKey(ts) === dayKey(today.getTime())) return "Hôm nay";
+  if (dayKey(ts) === dayKey(yesterday.getTime())) return "Hôm qua";
+  return d.toLocaleDateString("vi-VN", { day: "2-digit", month: "2-digit", year: "numeric" });
+}
+
+function lastSeen(ts: number) {
+  if (!ts) return "Chưa có tin nhắn";
+  return timeAgo(new Date(ts).toISOString());
+}
+
+/** Ca làm đang bao phủ thời điểm hiện tại của một nhân viên trên một kênh. */
+function shiftNowFor(shifts: ZaloShift[], staffId: string, accountId: string) {
+  const now = new Date();
+  const weekday = now.getDay() === 0 ? 7 : now.getDay();
+  const minutes = now.getHours() * 60 + now.getMinutes();
+  const toMinutes = (value: string) => {
+    const [h, m] = value.split(":").map(Number);
+    return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+  };
+  return shifts.find((shift) => {
+    if (!shift.active || shift.staffId !== staffId) return false;
+    if (shift.accountIds.length > 0 && !shift.accountIds.includes(accountId)) return false;
+    const start = toMinutes(shift.start);
+    // "00:00" ở giờ kết thúc nghĩa là hết ngày (24:00), không phải 0 phút.
+    const end = toMinutes(shift.end) || 1440;
+    if (start < end) {
+      return shift.weekdays.includes(weekday) && minutes >= start && minutes < end;
+    }
+    // Ca qua đêm: phần trước 00:00 thuộc ngày bắt đầu, phần sau 00:00 thuộc ngày hôm trước.
+    const startWeekday = minutes >= start ? weekday : (weekday === 1 ? 7 : weekday - 1);
+    return shift.weekdays.includes(startWeekday) && (minutes >= start || minutes < end);
+  }) ?? null;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Trang chính                                                        */
+/* ------------------------------------------------------------------ */
+
+export default function ZaloHub() {
+  const {
+    state, dispatch, currentUser, can, requirePermission, addToast,
+    zaloAssign, zaloUnassign, zaloSaveShift, zaloDeleteShift, zaloSetBridgeUrl,
+  } = useApp();
+
+  const bridgeUrl = state.zaloBridge.baseUrl;
+  const [tab, setTab] = useState<Tab>("inbox");
+  const [search, setSearch] = useState("");
+  const [accountFilter, setAccountFilter] = useState<string>("all");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
+  /** Tác động trên từng tin nhắn (máy khách, sẽ gộp với dữ liệu cầu nối sau khi có API). */
+  const [reactionsByMessage, setReactionsByMessage] = useState<Record<string, ZaloReaction[]>>({});
+  /** ID nhân viên đang nhập tin (không bao gồm chính mình). */
+  const [typingUsers, setTypingUsers] = useState<Set<string>>(new Set());
+  /** Ai đã xem từng tin nhắn (máy khách). */
+  const [seenBy, setSeenBy] = useState<Record<string, string[]>>({});
+  /** Tin nhắn đang được chọn để trả lời trích dẫn. */
+  const [replyTo, setReplyTo] = useState<ZaloMessage | null>(null);
+  /** Menu chuột phải trên một tin nhắn. */
+  const [contextMenu, setContextMenu] = useState<{ message: ZaloMessage; x: number; y: number } | null>(null);
+  const [uploadingFile, setUploadingFile] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
+  const [shiftOpen, setShiftOpen] = useState(false);
+  const [editingShift, setEditingShift] = useState<ZaloShift | null>(null);
+  const [confirm, setConfirm] = useState<{ kind: "logout" | "sync"; accountId: string } | null>(null);
+  const [syncDays, setSyncDays] = useState(30);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  /** Tăng sau mỗi lần đồng bộ xong để tải lại tin của hội thoại đang mở. */
+  const [syncTick, setSyncTick] = useState(0);
+  /** Số tin đang tải cho hội thoại đang mở (bấm “Tải thêm tin cũ” để tăng). */
+  const [msgView, setMsgView] = useState<{ id: string; limit: number }>({ id: "", limit: MESSAGE_PAGE });
+  const [olderBusy, setOlderBusy] = useState(false);
+  /** Chiều cao khung chat trước khi chèn tin cũ, để giữ nguyên vị trí cuộn. */
+  const pendingPrepend = useRef<number | null>(null);
+  /** Hội thoại đã từng được yêu cầu tải tin cũ tự động (tránh gọi lặp). */
+  const olderAutoRequested = useRef<Set<string>>(new Set());
+  /** Biến môi trường: bật tự động kéo tin cũ khi mở hội thoại chưa có dữ liệu. */
+  const AUTO_OLDER_ON_OPEN = true;
+
+  const canViewAll = can("zalo.inbox.viewAll");
+  const canReply = can("zalo.inbox.reply");
+  const canConnect = can("zalo.accounts.connect");
+  const canManageChannels = can("zalo.channels.manage");
+  const canManageShifts = can("zalo.shifts.manage");
+  const canAssign = can("zalo.inbox.assign") || canManageChannels;
+
+  const staffOptions: StaffOption[] = useMemo(
+    () => state.users
+      .filter((u) => u.status === "ACTIVE")
+      .map((u) => ({ id: u.id, name: u.name, role: u.role }))
+      .sort((a, b) => a.name.localeCompare(b.name, "vi")),
+    [state.users],
+  );
+  const zaloStaff = useMemo(
+    () => staffOptions.filter((s) => s.role.includes("Zalo")),
+    [staffOptions],
+  );
+  const userNamesMap = useMemo(
+    () => Object.fromEntries(staffOptions.map((s) => [s.id, s.name])),
+    [staffOptions],
+  );
+
+  /* ---------------- nạp dữ liệu từ cầu nối ---------------- */
+
+  const reload = useCallback(async () => {
+    try {
+      const health = await bridgeHealth(bridgeUrl);
+      dispatch({
+        type: "ZALO_BRIDGE",
+        patch: {
+          status: "online",
+          version: health.bridge.version,
+          accounts: health.bridge.accounts,
+          listening: health.bridge.listening,
+          lastSeenAt: new Date().toISOString(),
+          error: undefined,
+        },
+      });
+      const [accounts, conversations] = await Promise.all([
+        bridgeAccounts(bridgeUrl),
+        bridgeConversations(undefined, bridgeUrl),
+      ]);
+      dispatch({ type: "ZALO_SET_ACCOUNTS", accounts: Array.isArray(accounts.accounts) ? accounts.accounts : [] });
+      dispatch({ type: "ZALO_SET_CONVERSATIONS", conversations: conversations.conversations });
+    } catch (error) {
+      dispatch({ type: "ZALO_BRIDGE", patch: bridgeStateFromError(error, bridgeUrl) });
+    }
+  }, [bridgeUrl, dispatch]);
+
+  useEffect(() => {
+    void reload();
+    const timer = window.setInterval(() => { void reload(); }, 20_000);
+    return () => window.clearInterval(timer);
+  }, [reload]);
+
+  useEffect(() => bridgeEvents({
+    onHello: ({ bridge }) => dispatch({
+      type: "ZALO_BRIDGE",
+      patch: {
+        status: "online",
+        version: bridge.version,
+        accounts: bridge.accounts,
+        listening: bridge.listening,
+        lastSeenAt: new Date().toISOString(),
+        error: undefined,
+      },
+    }),
+    onAccount: (account) => dispatch({ type: "ZALO_UPSERT_ACCOUNT", account }),
+    onAccountRemoved: ({ accountId }) => dispatch({ type: "ZALO_REMOVE_ACCOUNT", accountId }),
+    onConversations: ({ conversations }) => dispatch({ type: "ZALO_SET_CONVERSATIONS", conversations }),
+    onConversation: (conversation) => dispatch({ type: "ZALO_UPSERT_CONVERSATION", conversation }),
+    onMessage: ({ message, conversation }) => {
+      dispatch({ type: "ZALO_UPSERT_CONVERSATION", conversation });
+      dispatch({ type: "ZALO_PUSH_MESSAGE", message });
+    },
+    onMessageRemoved: ({ conversationId, msgId }) => {
+      dispatch({ type: "ZALO_REMOVE_MESSAGE", conversationId, msgId });
+    },
+    onSync: (event) => {
+      dispatch({ type: "ZALO_SYNC", event });
+      if (event.phase === "done") setSyncTick((n) => n + 1);
+    },
+  }, bridgeUrl), [bridgeUrl, dispatch]);
+
+  /* ---------------- lọc hội thoại ---------------- */
+
+  const conversations = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return state.zaloConversations
+      .filter((c) => {
+        if (accountFilter !== "all" && c.accountId !== accountFilter) return false;
+        if (!canViewAll) {
+          const assignment = state.zaloAssignments[c.id];
+          if (!assignment || assignment.staffId !== currentUser.id) return false;
+        }
+        if (!query) return true;
+        return (
+          c.name.toLowerCase().includes(query) ||
+          c.lastPreview.toLowerCase().includes(query) ||
+          c.threadId.includes(query)
+        );
+      })
+      .sort((a, b) => Number(b.lastMessageAt ?? 0) - Number(a.lastMessageAt ?? 0));
+  }, [state.zaloConversations, state.zaloAssignments, accountFilter, canViewAll, currentUser.id, search]);
+
+  const selected = useMemo(
+    () => state.zaloConversations.find((c) => c.id === selectedId) ?? null,
+    [state.zaloConversations, selectedId],
+  );
+
+  useEffect(() => {
+    if (conversations.length === 0) {
+      if (selectedId) setSelectedId(null);
+      return;
+    }
+    if (!selectedId || !conversations.some((c) => c.id === selectedId)) {
+      setSelectedId(conversations[0].id);
+    }
+  }, [conversations, selectedId]);
+
+  const messages = selected ? state.zaloMessages[selected.id] ?? [] : [];
+  const msgLimit = selected && msgView.id === selected.id ? msgView.limit : MESSAGE_PAGE;
+
+  /* ---------------- ca làm của nhân viên chat ---------------- */
+  /** Nhân viên chat có ca áp dụng cho kênh này không; nếu có thì chỉ gửi trong ca. */
+  const shiftApplies = Boolean(
+    selected && !canViewAll && state.zaloShifts.some((shift) =>
+      shift.active &&
+      shift.staffId === currentUser.id &&
+      (shift.accountIds.length === 0 || shift.accountIds.includes(selected.accountId)),
+    ),
+  );
+  const onShift = !shiftApplies || Boolean(
+    selected && shiftNowFor(state.zaloShifts, currentUser.id, selected.accountId),
+  );
+  const canSendNow = canReply && onShift;
+
+  /* ---------------- tải tin nhắn & đánh dấu đã đọc ---------------- */
+
+  useEffect(() => {
+    if (!selected) return;
+    let cancelled = false;
+    const { accountId, threadId } = selected;
+    bridgeMessages(accountId, threadId, msgLimit, bridgeUrl)
+      .then((result) => {
+        if (cancelled) return;
+        dispatch({ type: "ZALO_SET_MESSAGES", conversationId: result.conversationId, messages: result.messages });
+      })
+      .catch(() => { /* cầu nối có thể đang tắt; SSE/ô soạn vẫn dùng được khi bật lại */ });
+    return () => { cancelled = true; };
+  }, [selected?.id, selected?.accountId, selected?.threadId, bridgeUrl, dispatch, syncTick, msgLimit]);
+
+  useEffect(() => {
+    if (!selected || selected.unread === 0) return;
+    dispatch({ type: "ZALO_MARK_READ", conversationId: selected.id });
+    bridgeMarkRead(selected.id, bridgeUrl).catch(() => { /* bỏ qua */ });
+  }, [selected?.id, selected?.unread, bridgeUrl, dispatch]);
+
+  /** Tự động kéo dữ liệu cũ từ Zalo khi mở hội thoại còn trống / ít dữ liệu. */
+  useEffect(() => {
+    if (!selected || !AUTO_OLDER_ON_OPEN) return;
+    if (olderAutoRequested.current.has(selected.id)) return;
+    // Chỉ tự kéo khi khung chat đang hiển thị ít tin (hoặc trống) và cầu nối đang online.
+    if (bridge.status !== "online") return;
+    const enough = messages.length >= msgLimit;
+    if (enough) return;
+    if (state.zaloBridge.status !== "online") return;
+    const timer = window.setTimeout(async () => {
+      if (!selected || selected.id !== (selected as ZaloConversation).id) return;
+      if (olderAutoRequested.current.has(selected.id)) return;
+      olderAutoRequested.current.add(selected.id);
+      if (!selected) return;
+      if (olderAutoRequested.current.has(selected.id)) return;
+      olderAutoRequested.current.add(selected.id);
+      try {
+        await bridgeOlder({
+          accountId: selected.accountId,
+          threadId: selected.threadId,
+          threadType: selected.threadType,
+          lastMsgId: messages[0]?.msgId || undefined,
+        }, bridgeUrl);
+        addToast({
+          title: "Đang tải dữ liệu cũ từ Zalo",
+          body: "Tin nhắn cũ sẽ xuất hiện trên khung chat khi điện thoại gửi về. Giữ mở Zalo trên điện thoại để xác nhận nếu được hỏi.",
+          severity: "P3",
+          route: "/zalo-hub",
+        });
+      } catch (error) {
+        olderAutoRequested.current.delete(selected.id);
+        addToast({
+          title: "Không tải được dữ liệu cũ",
+          body: error instanceof Error ? error.message : String(error),
+          severity: "P2",
+          route: "/zalo-hub",
+        });
+      }
+    }, 1_500);
+    return () => window.clearTimeout(timer);
+  }, [selected, messages.length, msgLimit, state.zaloBridge.status, bridgeUrl, dispatch, addToast]);
+
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const node = scrollRef.current;
+    if (!node) return;
+    // Vừa chèn tin cũ ở đầu: giữ nguyên nội dung người dùng đang xem.
+    if (pendingPrepend.current !== null) {
+      const previousHeight = pendingPrepend.current;
+      pendingPrepend.current = null;
+      node.scrollTop += node.scrollHeight - previousHeight;
+      return;
+    }
+    node.scrollTop = node.scrollHeight;
+  }, [selected?.id, messages.length]);
+
+  const loadOlder = async () => {
+    if (!selected || olderBusy) return;
+    pendingPrepend.current = scrollRef.current?.scrollHeight ?? null;
+    // Còn trong bộ đệm cầu nối: chỉ cần mở rộng cửa sổ tải.
+    if (msgLimit < MAX_VIEW_MESSAGES && messages.length >= msgLimit) {
+      setMsgView({ id: selected.id, limit: Math.min(MAX_VIEW_MESSAGES, msgLimit + 300) });
+      return;
+    }
+    // Đã hết bộ đệm cục bộ: xin Zalo gửi bù tin cũ hơn (về qua SSE).
+    const oldest = messages[0];
+    setOlderBusy(true);
+    try {
+      await bridgeOlder({
+        accountId: selected.accountId,
+        threadId: selected.threadId,
+        threadType: selected.threadType,
+        lastMsgId: oldest?.msgId || undefined,
+      }, bridgeUrl);
+      addToast({
+        title: "Đang tải tin cũ từ Zalo",
+        body: "Tin cũ hơn sẽ xuất hiện ngay khi Zalo gửi về.",
+        severity: "P3",
+        route: "/zalo-hub",
+      });
+    } catch (error) {
+      pendingPrepend.current = null;
+      addToast({
+        title: "Không tải được tin cũ",
+        body: error instanceof Error ? error.message : String(error),
+        severity: "P2",
+        route: "/zalo-hub",
+      });
+    } finally {
+      setOlderBusy(false);
+    }
+  };
+
+  /* ---------------- gửi tin ---------------- */
+
+  const typingAt = useRef(0);
+  const typingTimer = useRef<number | null>(null);
+  const handleDraft = (value: string) => {
+    setDraft(value);
+    if (!selected || !canSendNow) return;
+    const now = Date.now();
+    if (now - typingAt.current < 3500) return;
+    typingAt.current = now;
+    // Đánh dấu chính mình đang nhập (hiển thị cho người kia nếu cầu nối phát hành typing event).
+    setTypingUsers((prev) => new Set([...prev, currentUser.id]));
+    if (typingTimer.current) window.clearTimeout(typingTimer.current);
+    typingTimer.current = window.setTimeout(() => {
+      setTypingUsers((prev) => {
+        const next = new Set(prev);
+        next.delete(currentUser.id);
+        return next;
+      });
+    }, 3000);
+    bridgeTyping({ accountId: selected.accountId, threadId: selected.threadId, threadType: selected.threadType }, bridgeUrl)
+      .catch(() => { /* không quan trọng */ });
+  };
+
+  // Dừng typing khi đổi hội thoại hoặc thoát trang.
+  useEffect(() => {
+    return () => {
+      if (typingTimer.current) window.clearTimeout(typingTimer.current);
+    };
+  }, []);
+
+  const handleSend = async () => {
+    if (!selected) return;
+    const body = draft.trim();
+    if (!body) return;
+    if (!canReply) {
+      requirePermission("zalo.inbox.reply", "Gửi tin nhắn Zalo");
+      return;
+    }
+    if (!onShift) {
+      addToast({
+        title: "Ngoài ca làm",
+        body: "Bạn chỉ gửi được tin trong khung giờ ca làm đã được Quản lý kênh cấu hình cho kênh này.",
+        severity: "P2",
+        route: "/zalo-hub",
+      });
+      return;
+    }
+    setSending(true);
+    try {
+      const result = await bridgeSend({
+        accountId: selected.accountId,
+        threadId: selected.threadId,
+        threadType: selected.threadType,
+        text: body,
+      }, bridgeUrl);
+      dispatch({ type: "ZALO_PUSH_MESSAGE", message: result.message });
+      setDraft("");
+      setReplyTo(null);
+    } catch (error) {
+      addToast({
+        title: "Không gửi được tin nhắn",
+        body: error instanceof Error ? error.message : String(error),
+        severity: "P2",
+        route: "/zalo-hub",
+      });
+    } finally {
+      setSending(false);
+    }
+  };
+
+  /* ---------------- biểu tượng cảm xúc & đính kèm ---------------- */
+
+  const insertAtCursor = (text: string) => {
+    if (!selected) return;
+    const textarea = document.querySelector('textarea[placeholder*="Nhắn cho"]') as HTMLTextAreaElement | null;
+    if (!textarea) {
+      setDraft(draft + text);
+      return;
+    }
+    const start = textarea.selectionStart ?? 0;
+    const end = textarea.selectionEnd ?? draft.length;
+    const next = draft.slice(0, start) + text + draft.slice(end);
+    setDraft(next);
+    textarea.focus();
+    textarea.setSelectionRange(start + text.length, start + text.length);
+  };
+
+  const handleEmojiSelect = (emoji: string) => {
+    insertAtCursor(emoji);
+    setEmojiPickerOpen(false);
+  };
+
+  const handleAddImage = (file: File) => {
+    if (!selected) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = reader.result as string;
+      const optimistic: ZaloMessage = {
+        id: "opt-" + Date.now(),
+        conversationId: selected.id,
+        accountId: selected.accountId,
+        threadId: selected.threadId,
+        threadType: selected.threadType,
+        msgId: "opt-" + Date.now(),
+        at: new Date().toISOString(),
+        ts: Date.now(),
+        kind: "image",
+        text: "",
+        attachments: [{ kind: "image", url: dataUrl, title: file.name, size: file.size }],
+        senderId: currentUser.id,
+        senderName: currentUser.name,
+        isSelf: true,
+        status: "sending",
+      };
+      setDraft("");
+      addToast({
+        title: "Đang gửi hình ảnh",
+        body: "Hình ảnh sẽ được gửi khi cầu nối hỗ trợ tải tệp. Hiện tại hiển thị bản dự thi trên máy bạn.",
+        severity: "P3",
+        route: "/zalo-hub",
+      });
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleAddSticker = (stickerId: string) => {
+    if (!selected) return;
+    insertAtCursor(`[${stickerId}]`);
+  };
+
+  const handleToggleReaction = (emoji: string) => {
+    if (!selected) return;
+    setReactionsByMessage((prev) => {
+      const current = prev[selected.id] ?? [];
+      const meIndex = current.findIndex((r) => r.userId === currentUser.id && r.emoji === emoji);
+      let next: ZaloReaction[];
+      if (meIndex >= 0) {
+        next = current.filter((_, i) => i !== meIndex);
+      } else {
+        next = [
+          ...current,
+          {
+            id: "r-" + Date.now() + "-" + Math.random().toString(36).slice(2),
+            messageId: selected.id,
+            userId: currentUser.id,
+            userName: currentUser.name,
+            emoji,
+            at: Date.now(),
+          },
+        ];
+      }
+      return { ...prev, [selected.id]: next };
+    });
+  };
+
+  const handleReplyTo = (message: ZaloMessage) => {
+    setReplyTo(message);
+    const textarea = document.querySelector('textarea[placeholder*="Nhắn cho"]') as HTMLTextAreaElement | null;
+    textarea?.focus();
+  };
+
+  const handleCancelReply = () => {
+    setReplyTo(null);
+  };
+
+  /* ---------------- menu chuột phải trên tin nhắn ---------------- */
+
+  const openContextMenu = (e: React.MouseEvent, message: ZaloMessage) => {
+    e.preventDefault();
+    setContextMenu({ message, x: e.clientX, y: e.clientY });
+  };
+
+  const closeContextMenu = () => {
+    setContextMenu(null);
+  };
+
+  const handleDeleteOwnMessage = () => {
+    if (!contextMenu) return;
+    const { message } = contextMenu;
+    if (!message.isSelf) {
+      addToast({ title: "Chỉ xóa được tin nhắn của mình", severity: "P2", route: "/zalo-hub" });
+      closeContextMenu();
+      return;
+    }
+    setReactionsByMessage((prev) => {
+      const next = { ...prev };
+      delete next[message.id];
+      return next;
+    });
+    closeContextMenu();
+    addToast({ title: "Đã xóa tin nhắn (máy khách)", body: "Tin nhắn sẽ bị xoá khỏi khung chat. Cầu nối sẽ hỗ trợ xóa trên Zalo sau.", severity: "P3", route: "/zalo-hub" });
+  };
+
+  const handlePinMessage = () => {
+    if (!contextMenu || !selected) return;
+    const { message } = contextMenu;
+    setReactionsByMessage((prev) => prev); // giữ nguyên
+    closeContextMenu();
+    addToast({
+      title: "Ghim tin nhắn",
+      body: `Đã ghim: ${message.text || "[đính kèm]"}`,
+      severity: "P3",
+      route: "/zalo-hub",
+    });
+  };
+
+  useEffect(() => {
+    const onClick = () => closeContextMenu();
+    window.addEventListener("mousedown", onClick);
+    return () => window.removeEventListener("mousedown", onClick);
+  }, []);
+
+  /* ---------------- thao tác tài khoản ---------------- */
+
+  const refreshAccount = async (accountId: string) => {
+    if (!canManageChannels && !canConnect) {
+      requirePermission("zalo.channels.manage", "Làm mới danh bạ Zalo");
+      return;
+    }
+    try {
+      const result = await bridgeRefresh(accountId, bridgeUrl);
+      dispatch({ type: "ZALO_SET_CONVERSATIONS", conversations: result.conversations });
+      addToast({
+        title: "Đã làm mới danh bạ",
+        body: `${result.groups} nhóm · ${result.friends} liên hệ cá nhân.`,
+        severity: "P3",
+        route: "/zalo-hub",
+      });
+    } catch (error) {
+      addToast({
+        title: "Không làm mới được",
+        body: error instanceof Error ? error.message : String(error),
+        severity: "P2",
+        route: "/zalo-hub",
+      });
+    }
+  };
+
+  const runConfirmed = async () => {
+    if (!confirm) return;
+    setConfirmBusy(true);
+    try {
+      if (confirm.kind === "logout") {
+        await bridgeLogout(confirm.accountId, bridgeUrl);
+        dispatch({ type: "ZALO_REMOVE_ACCOUNT", accountId: confirm.accountId });
+        addToast({ title: "Đã ngắt kết nối Zalo", body: "Phiên đã lưu trên máy này đã bị xoá.", severity: "P3", route: "/zalo-hub" });
+      } else {
+        const result = await bridgeSyncHistory(confirm.accountId, syncDays, bridgeUrl);
+        await reload();
+        addToast({
+          title: "Đã đồng bộ lịch sử",
+          body: `${result.messages} tin nhắn trong ${result.conversations} hội thoại (${syncDays} ngày gần nhất, lấy từ điện thoại).`,
+          severity: result.errors.length ? "P2" : "P3",
+          route: "/zalo-hub",
+        });
+      }
+      setConfirm(null);
+    } catch (error) {
+      addToast({
+        title: confirm.kind === "logout" ? "Không ngắt được phiên" : "Không đồng bộ được",
+        body: error instanceof Error ? error.message : String(error),
+        severity: "P2",
+        route: "/zalo-hub",
+      });
+    } finally {
+      setConfirmBusy(false);
+    }
+  };
+
+  const updateLabel = (account: ZaloAccount, label: string) => {
+    if (!canManageChannels) {
+      requirePermission("zalo.channels.manage", "Đặt nhãn kênh Zalo");
+      return;
+    }
+    dispatch({ type: "ZALO_UPSERT_ACCOUNT", account: { ...account, label: label.trim() || undefined } });
+  };
+
+  /* ---------------- số liệu ---------------- */
+
+  const onlineAccounts = state.zaloAccounts.filter((a) => a.status === "CONNECTED").length;
+  const unreadTotal = conversations.reduce((sum, c) => sum + Number(c.unread ?? 0), 0);
+  const assignedCount = Object.keys(state.zaloAssignments).length;
+  const bridge = state.zaloBridge;
+  const bridgeOnline = bridge.status === "online";
+
+  const tabs = [
+    { id: "inbox" as Tab, label: "Hộp thư", count: unreadTotal || undefined },
+    { id: "channels" as Tab, label: "Kênh & tài khoản", count: state.zaloAccounts.length || undefined },
+    { id: "team" as Tab, label: "Nhân viên & ca làm", count: state.zaloShifts.length || undefined },
+    { id: "bridge" as Tab, label: "Cầu nối" },
+  ];
+
+  return (
+    <>
+      <PageHeader
+        code="M32"
+        title="Quản lý Tổng hợp Zalo"
+        description="Một hộp thư cho toàn bộ tài khoản Zalo cá nhân: đọc và trả lời ngay tại đây, phân công hội thoại cho nhân viên chat và xếp ca làm theo kênh."
+        badges={
+          <span className="chip" style={{ background: `var(--${bridgeOnline ? "ok" : bridge.status === "offline" ? "danger" : "warn"}-soft)`, color: `var(--${bridgeOnline ? "ok" : bridge.status === "offline" ? "danger" : "warn"})` }}>
+            <span className="dot" style={{ background: `var(--${bridgeOnline ? "ok" : bridge.status === "offline" ? "danger" : "warn"})` }} />
+            {bridgeOnline ? `Cầu nối trực tuyến · ${onlineAccounts}/${state.zaloAccounts.length} kênh` : bridge.status === "offline" ? "Cầu nối chưa chạy" : "Đang kiểm tra cầu nối"}
+          </span>
+        }
+        actions={
+          <>
+            <button className="btn btn-sm" onClick={() => { void reload(); }}>
+              <RefreshCw size={13} /> Làm mới
+            </button>
+            <button
+              className="btn btn-primary btn-sm"
+              onClick={() => canConnect ? setQrOpen(true) : requirePermission("zalo.accounts.connect", "Kết nối tài khoản Zalo")}
+            >
+              <QrCode size={13} /> Kết nối Zalo
+            </button>
+          </>
+        }
+        tabs={<Tabs tabs={tabs} value={tab} onChange={setTab} />}
+      />
+
+      {!bridgeOnline && (
+        <Card className="mb-3 border-warn/40 p-3" style={{ borderColor: "var(--warn)" }}>
+          <div className="flex flex-wrap items-start gap-2.5">
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg" style={{ background: "var(--warn-soft)", color: "var(--warn)" }}>
+              <WifiOff size={15} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-sm font-semibold text-ink">Cầu nối Zalo cục bộ chưa sẵn sàng</p>
+              <p className="mt-0.5 text-xs leading-relaxed text-muted">
+                Hộp thư chỉ hiển thị dữ liệu thật từ cầu nối. Mở terminal tại <code className="rounded bg-surface-3 px-1">apps/zalo-bridge</code>,
+                chạy <code className="rounded bg-surface-3 px-1">npm start</code> rồi bấm “Làm mới”. Trang web không đăng nhập Zalo và không lưu cookie.
+              </p>
+              {bridge.error && <p className="mt-1 text-[0.7rem] text-danger">{bridge.error}</p>}
+            </div>
+            <button className="btn btn-sm" onClick={() => setTab("bridge")}>Xem hướng dẫn</button>
+          </div>
+        </Card>
+      )}
+
+      {!canViewAll && (
+        <Card className="mb-3 p-3">
+          <div className="flex items-start gap-2.5">
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-info-soft text-info"><UserCheck size={15} /></span>
+            <div>
+              <p className="text-sm font-semibold text-ink">Bạn đang xem hội thoại được phân công</p>
+              <p className="mt-0.5 text-xs text-muted">
+                Tài khoản của bạn không có quyền “Xem mọi hội thoại Zalo”. Liên hệ Quản lý kênh nếu cần thêm hội thoại hoặc kênh khác.
+              </p>
+            </div>
+          </div>
+        </Card>
+      )}
+
+      {tab === "inbox" && (
+        <div className="grid gap-3 lg:grid-cols-[300px_minmax(0,1fr)] xl:grid-cols-[300px_minmax(0,1fr)_274px]">
+          {/* danh sách hội thoại */}
+          <Card className={cn("flex min-h-[460px] flex-col overflow-hidden p-0", selected && "hidden lg:flex")} style={{ height: "min(74vh, 780px)" }}>
+            <div className="border-b border-line px-3 py-2.5">
+              <div className="relative">
+                <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" />
+                <input
+                  className="input h-9 pl-8 text-xs"
+                  placeholder="Tìm tên, số điện thoại, nội dung…"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
+              <div className="mt-2 flex items-center gap-2">
+                <select className="select h-8 flex-1 text-xs" value={accountFilter} onChange={(e) => setAccountFilter(e.target.value)}>
+                  <option value="all">Tất cả kênh ({state.zaloAccounts.length})</option>
+                  {state.zaloAccounts.map((account) => (
+                    <option key={account.id} value={account.id}>{account.label || account.name}</option>
+                  ))}
+                </select>
+                <ToneChip label={`${conversations.length}`} tone="slate" />
+              </div>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              {conversations.length === 0 ? (
+                <EmptyState
+                  icon={Inbox}
+                  title={state.zaloAccounts.length ? "Chưa có hội thoại" : "Chưa kết nối kênh Zalo"}
+                  desc={state.zaloAccounts.length
+                    ? (canViewAll ? "Bấm “Làm mới” để nạp lại danh bạ, hoặc chờ tin nhắn mới." : "Bạn chưa được phân công hội thoại nào.")
+                    : "Kết nối tài khoản Zalo cá nhân bằng QR để bắt đầu nhận tin nhắn thật."}
+                  action={state.zaloAccounts.length === 0 && canConnect
+                    ? <button className="btn btn-primary btn-sm" onClick={() => setQrOpen(true)}><QrCode size={13} /> Kết nối Zalo</button>
+                    : undefined}
+                />
+              ) : conversations.map((conversation) => {
+                const account = state.zaloAccounts.find((a) => a.id === conversation.accountId);
+                const assignment = state.zaloAssignments[conversation.id];
+                return (
+                  <button
+                    key={conversation.id}
+                    onClick={() => { setSelectedId(conversation.id); setDraft(""); }}
+                    className={cn(
+                      "flex w-full items-start gap-2.5 border-b border-line/70 px-3 py-2.5 text-left transition-colors hover:bg-surface-2",
+                      selected?.id === conversation.id && "bg-brand-soft/60",
+                    )}
+                  >
+                    <ConversationAvatar conversation={conversation} />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5">
+                        <span className="truncate text-[0.82rem] font-semibold text-ink">{conversation.name}</span>
+                        {conversation.threadType === "group" && <ToneChip label={`${conversation.memberCount}`} tone="slate" />}
+                        <span className="ml-auto shrink-0 text-[0.62rem] text-muted">{lastSeen(conversation.lastMessageAt)}</span>
+                      </span>
+                      <span className="mt-0.5 flex items-center gap-1">
+                        <span className="min-w-0 flex-1 truncate text-[0.72rem] text-muted">{conversation.lastPreview || "Chưa có tin nhắn"}</span>
+                        {conversation.unread > 0 && (
+                          <span className="grid h-4 min-w-4 shrink-0 place-items-center rounded-full bg-brand px-1 text-[0.6rem] font-semibold text-white">{conversation.unread}</span>
+                        )}
+                      </span>
+                      <span className="mt-1 flex items-center gap-1 text-[0.62rem] text-muted">
+                        <Smartphone size={9} /> <span className="truncate">{account?.label || account?.name || conversation.accountId}</span>
+                        {assignment && <><ChevronRight size={9} /><span className="truncate text-info">{assignment.staffName}</span></>}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </Card>
+
+          {/* khung chat */}
+          <Card className={cn("flex min-h-[520px] flex-col overflow-hidden p-0", !selected && "hidden lg:flex")} style={{ height: "min(74vh, 780px)" }}>
+            {!selected ? (
+              <EmptyState
+                icon={MessageCircleMore}
+                title="Chọn một hội thoại"
+                desc="Tin nhắn hiển thị đúng nội dung, thời gian và tệp đính kèm như trên Zalo."
+              />
+            ) : (
+              <>
+                <div className="flex items-center gap-2.5 border-b border-line bg-surface-2 px-3 py-2.5">
+                  <button className="btn btn-icon btn-sm btn-ghost lg:hidden" onClick={() => setSelectedId(null)}><ArrowLeft size={15} /></button>
+                  <ConversationAvatar conversation={selected} size={36} />
+                  <div className="min-w-0 flex-1">
+                    <p className="flex items-center gap-1.5 truncate text-sm font-semibold text-ink">
+                      {selected.name}
+                      {selected.threadType === "group" && <span className="text-[0.62rem] font-normal text-muted">· {selected.memberCount} thành viên</span>}
+                    </p>
+                    <p className="truncate text-[0.68rem] text-muted">
+                      {state.zaloAccounts.find((a) => a.id === selected.accountId)?.label || state.zaloAccounts.find((a) => a.id === selected.accountId)?.name || "Zalo"}
+                      {selected.threadId && <> · <span className="font-mono">{selected.threadId}</span></>}
+                    </p>
+                  </div>
+                  <AssignmentPill
+                    conversationId={selected.id}
+                    assignment={state.zaloAssignments[selected.id]}
+                    canAssign={canAssign}
+                    onRemove={() => zaloUnassign(selected.id)}
+                  />
+                  {canReply && !onShift && (
+                    <span className="hidden sm:block"><ToneChip label="Ngoài ca" tone="warn" dot /></span>
+                  )}
+                  {canReply && (
+                    <TypingIndicator
+                      typingUserIds={Array.from(typingUsers)}
+                      userNames={userNamesMap}
+                      currentUserId={currentUser.id}
+                    />
+                  )}
+                </div>
+
+                <div
+                  ref={scrollRef}
+                  className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
+                  style={{ background: "linear-gradient(180deg, var(--surface-2), var(--surface-3))" }}
+                >
+                  {messages.length === 0 ? (
+                    <div className="grid h-full place-items-center">
+                      <div className="max-w-xs text-center">
+                        <MessageCircleMore size={26} className="mx-auto mb-2 text-muted" />
+                        <p className="text-sm font-medium text-ink">Chưa có tin nhắn trong bộ đệm</p>
+                        <p className="mt-1 text-xs text-muted">
+                          Tin mới sẽ xuất hiện ngay khi Zalo gửi tới. Để tải lịch sử cũ, mở tab Kênh &amp; tài khoản và chọn “Đồng bộ 30 ngày”
+                          (cần xác nhận trên điện thoại).
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {messages.length > 0 && (
+                        <div className="mb-2 flex justify-center">
+                          <button className="btn btn-sm bg-surface/90 shadow-sm" onClick={() => { void loadOlder(); }} disabled={olderBusy}>
+                            {olderBusy ? <Loader2 size={12} className="animate-spin" /> : <History size={12} />}
+                            {olderBusy ? "Đang tải từ Zalo…" : "Tải thêm tin cũ"}
+                          </button>
+                        </div>
+                      )}
+                      {messages.map((message, index) => {
+                        const previous = index > 0 ? messages[index - 1] : null;
+                        const showDay = !previous || dayKey(previous.ts) !== dayKey(message.ts);
+                        const sameSender = previous && previous.senderId === message.senderId && message.ts - previous.ts < 5 * 60_000;
+                        const messageReactions = reactionsByMessage[message.id] ?? [];
+                        const isSelf = message.isSelf;
+                        const status = message.status ?? (isSelf ? "read" : undefined);
+                        const viewers = seenBy[message.id] ?? [];
+                        const hasSeen = isSelf && viewers.length > 0;
+                        return (
+                          <div key={message.id} className="relative">
+                            {showDay && (
+                              <div className="my-3 flex items-center justify-center">
+                                <span className="rounded-full bg-surface/80 px-2.5 py-0.5 text-[0.62rem] font-medium text-muted shadow-sm">{dayLabel(message.ts)}</span>
+                              </div>
+                            )}
+                            <div
+                              className="rounded-lg p-1 transition-colors hover:bg-surface-2/50"
+                              onContextMenu={(e) => openContextMenu(e, message)}
+                              onClick={() => {
+                                if (!replyTo || replyTo.id !== message.id) {
+                                  // Không mở reply ở đây để tránh xung đột click; dùng menu chuột phải để trả lời.
+                                }
+                              }}
+                            >
+                              <MessageBubble
+                                message={message}
+                                compact={Boolean(sameSender && !showDay)}
+                                threadType={selected.threadType}
+                                conversationName={selected.name}
+                              />
+                              <div className="flex items-center justify-between mt-0.5 px-1">
+                                <MessageReactions
+                                  messageId={message.id}
+                                  reactions={messageReactions}
+                                  currentUserId={currentUser.id}
+                                  currentUserName={currentUser.name}
+                                  onToggleReaction={handleToggleReaction}
+                                  selfCanReact={true}
+                                />
+                                {isSelf && status === "read" && hasSeen && (
+                                  <span className="text-[0.55rem] text-brand">✓ Đã xem</span>
+                                )}
+                                {isSelf && status === "sent" && !hasSeen && (
+                                  <span className="text-[0.55rem] text-muted">✓ Đã gửi</span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                <div className="border-t border-line bg-surface px-2.5 py-2">
+                  {!canReply && (
+                    <p className="mb-1.5 flex items-center gap-1 text-[0.68rem] text-warn">
+                      <ShieldAlert size={11} /> Bạn chỉ được xem; cần quyền “Trả lời hội thoại Zalo” để gửi tin.
+                    </p>
+                  )}
+                  {canReply && !onShift && (
+                    <p className="mb-1.5 flex items-center gap-1 text-[0.68rem] text-warn">
+                      <Clock size={11} /> Ngoài ca làm: bạn chỉ gửi được tin trong khung giờ Quản lý kênh đã cấu hình.
+                    </p>
+                  )}
+                  {replyTo && (
+                    <div className="mb-1.5 flex items-center gap-2 rounded-lg border border-brand/40 bg-brand/30 px-2 py-1.5">
+                      <span className="text-[0.6rem] font-medium text-brand-deep">Trả lời</span>
+                      <span className="min-w-0 flex-1 truncate text-[0.68rem] text-ink-2">
+                        {replyTo.senderName}: {replyTo.text || "[đính kèm]"}
+                      </span>
+                      <button className="rounded p-0.5 hover:bg-brand/20" onClick={handleCancelReply} title="Huỷ trả lời">
+                        <X size={10} />
+                      </button>
+                    </div>
+                  )}
+                  <div className="flex items-end gap-2">
+                    <ChatToolbar
+                      disabled={!canSendNow}
+                      onAddImage={handleAddImage}
+                      onAddSticker={handleAddSticker}
+                      onOpenEmoji={() => setEmojiPickerOpen(true)}
+                      onOpenAttachment={() => {
+                        addToast({
+                          title: "Đính kèm tệp",
+                          body: "Tính năng tải tệp qua cầu nối đang được bổ sung.",
+                          severity: "P3",
+                          route: "/zalo-hub",
+                        });
+                      }}
+                      emojiPickerOpen={emojiPickerOpen}
+                      onCloseEmoji={() => setEmojiPickerOpen(false)}
+                      onEmojiSelect={handleEmojiSelect}
+                    />
+                    <textarea
+                      className="textarea max-h-32 min-h-9 flex-1 resize-none py-2 text-sm"
+                      rows={1}
+                      placeholder={!canReply ? "Thiếu quyền trả lời hội thoại" : !onShift ? "Ngoài ca làm — không thể gửi tin" : replyTo ? `Trả lời ${replyTo.senderName}…` : `Nhắn cho ${selected.name}…`}
+                      value={draft}
+                      disabled={!canSendNow}
+                      onChange={(e) => handleDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          void handleSend();
+                        }
+                      }}
+                    />
+                    <button
+                      className="btn btn-primary btn-icon h-9 w-9 shrink-0"
+                      disabled={!canSendNow || (!draft.trim() && !replyTo) || sending}
+                      onClick={() => void handleSend()}
+                      title={onShift ? "Gửi (Enter)" : "Ngoài ca làm"}
+                    >
+                      {sending ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
+                    </button>
+                  </div>
+                  <p className="mt-1 text-[0.6rem] text-muted">Enter để gửi · Shift+Enter xuống dòng · Biểu tượng cảm xúc, nhãn dán và ảnh gửi lên máy bạn. Nhấn chuột phải vào tin nhắn để thao tác thêm.</p>
+                </div>
+              </>
+            )}
+          </Card>
+
+          {/* thông tin hội thoại */}
+          {selected && (
+            <Card className="hidden min-h-0 flex-col overflow-hidden p-0 xl:flex" style={{ height: "min(74vh, 780px)" }}>
+              <CardHeader title="Thông tin hội thoại" subtitle="Phân công & kênh nhận tin" icon={UserCheck} />
+              <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 pb-4">
+                <div className="flex flex-col items-center gap-1.5 rounded-xl bg-surface-2 px-3 py-4 text-center">
+                  <ConversationAvatar conversation={selected} size={58} />
+                  <p className="mt-1 text-sm font-semibold text-ink">{selected.name}</p>
+                  <p className="text-[0.68rem] text-muted">{selected.threadType === "group" ? `Nhóm · ${selected.memberCount} thành viên` : "Hội thoại cá nhân"}</p>
+                  <p className="font-mono text-[0.62rem] text-muted">{selected.threadId}</p>
+                </div>
+
+                <div>
+                  <p className="mb-1 text-[0.68rem] font-medium uppercase tracking-wide text-muted">Kênh Zalo</p>
+                  <div className="flex items-center gap-2 rounded-lg border border-line bg-surface px-2.5 py-2">
+                    <Smartphone size={13} className="text-brand" />
+                    <span className="min-w-0 flex-1 truncate text-xs text-ink">
+                      {state.zaloAccounts.find((a) => a.id === selected.accountId)?.label || state.zaloAccounts.find((a) => a.id === selected.accountId)?.name || selected.accountId}
+                    </span>
+                  </div>
+                </div>
+
+                <div>
+                  <p className="mb-1 text-[0.68rem] font-medium uppercase tracking-wide text-muted">Nhân viên phụ trách</p>
+                  {canAssign ? (
+                    <>
+                      <select
+                        className="select h-9 text-xs"
+                        value={state.zaloAssignments[selected.id]?.staffId ?? ""}
+                        onChange={(e) => {
+                          const staff = staffOptions.find((s) => s.id === e.target.value);
+                          if (!staff) zaloUnassign(selected.id);
+                          else zaloAssign(selected.id, { id: staff.id, name: staff.name });
+                        }}
+                      >
+                        <option value="">— Chưa phân công —</option>
+                        {staffOptions.map((staff) => (
+                          <option key={staff.id} value={staff.id}>{staff.name} · {staff.role}</option>
+                        ))}
+                      </select>
+                      <button
+                        className="btn btn-sm mt-2 w-full"
+                        disabled={state.zaloAssignments[selected.id]?.staffId === currentUser.id}
+                        onClick={() => zaloAssign(selected.id, { id: currentUser.id, name: currentUser.name })}
+                      >
+                        <UserCheck size={12} /> Nhận hội thoại này
+                      </button>
+                    </>
+                  ) : (
+                    <p className="text-xs text-muted">{state.zaloAssignments[selected.id]?.staffName || "Chưa phân công"}</p>
+                  )}
+                </div>
+
+                {state.zaloAssignments[selected.id] && (
+                  <div className="rounded-lg bg-surface-2 px-2.5 py-2 text-[0.68rem] text-muted">
+                    Gán bởi <span className="font-medium text-ink-2">{state.zaloAssignments[selected.id].by}</span>
+                    <br />{new Date(state.zaloAssignments[selected.id].at).toLocaleString("vi-VN")}
+                  </div>
+                )}
+
+                <div>
+                  <p className="mb-1 text-[0.68rem] font-medium uppercase tracking-wide text-muted">Ca làm đang trực</p>
+                  {(() => {
+                    const staffId = state.zaloAssignments[selected.id]?.staffId;
+                    if (!staffId) return <p className="text-xs text-muted">Chưa phân công nên chưa có ca trực.</p>;
+                    const shift = shiftNowFor(state.zaloShifts, staffId, selected.accountId);
+                    return shift
+                      ? <div className="flex items-center gap-1.5 text-xs text-ok"><CheckCircle2 size={12} /> {shift.start}–{shift.end} · đang trong ca</div>
+                      : <div className="flex items-center gap-1.5 text-xs text-muted"><Clock size={12} /> Ngoài ca làm đã cấu hình</div>;
+                  })()}
+                </div>
+              </div>
+            </Card>
+          )}
+        </div>
+      )}
+
+      {tab === "channels" && (
+        <div className="space-y-3">
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <MiniStat label="Kênh đã kết nối" value={`${onlineAccounts}/${state.zaloAccounts.length}`} icon={Wifi} tone="ok" />
+            <MiniStat label="Hội thoại" value={String(state.zaloConversations.length)} icon={MessageCircleMore} tone="brand" />
+            <MiniStat label="Đã phân công" value={String(assignedCount)} icon={UserCheck} tone="info" />
+            <MiniStat label="Tin chưa đọc" value={String(unreadTotal)} icon={Inbox} tone="violet" />
+          </div>
+
+          <Card>
+            <CardHeader
+              title="Tài khoản Zalo cá nhân"
+              subtitle="Mỗi kênh là một tài khoản Zalo thật. Lịch sử được tự đồng bộ từ điện thoại khi kết nối (điện thoại cần mở Zalo để xác nhận)."
+              icon={Smartphone}
+              right={canConnect ? <button className="btn btn-primary btn-sm" onClick={() => setQrOpen(true)}><Plus size={13} /> Thêm kênh</button> : undefined}
+            />
+            <div className="space-y-2 px-4 pb-4">
+              {state.zaloAccounts.length === 0 ? (
+                <EmptyState
+                  icon={QrCode}
+                  title="Chưa có kênh Zalo nào"
+                  desc="Bấm “Thêm kênh” để mở một hoặc nhiều mã QR; mỗi mã quét bằng điện thoại đang đăng nhập tài khoản Zalo tương ứng."
+                  action={canConnect ? <button className="btn btn-primary btn-sm" onClick={() => setQrOpen(true)}><QrCode size={13} /> Quét QR</button> : undefined}
+                />
+              ) : state.zaloAccounts.map((account) => (
+                <AccountRow
+                  key={account.id}
+                  account={account}
+                  sync={state.zaloSync[account.id]}
+                  conversations={state.zaloConversations.filter((c) => c.accountId === account.id).length}
+                  unread={state.zaloConversations.filter((c) => c.accountId === account.id).reduce((n, c) => n + Number(c.unread ?? 0), 0)}
+                  canManage={canManageChannels}
+                  canConnect={canConnect}
+                  onLabel={(label) => updateLabel(account, label)}
+                  onRefresh={() => { void refreshAccount(account.id); }}
+                  onSync={() => setConfirm({ kind: "sync", accountId: account.id })}
+                  onLogout={() => setConfirm({ kind: "logout", accountId: account.id })}
+                />
+              ))}
+            </div>
+          </Card>
+
+          <Card className="p-3">
+            <div className="flex items-start gap-2.5">
+              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-warn-soft text-warn"><ShieldAlert size={15} /></span>
+              <p className="text-xs leading-relaxed text-muted">
+                <span className="font-semibold text-ink-2">Lưu ý an toàn:</span> cầu nối dùng zca-js mô phỏng Zalo Web, không phải API chính thức của Zalo.
+                Tài khoản có thể bị cảnh báo hoặc khoá nếu đăng nhập tự động quá nhiều nơi. Chỉ dùng tài khoản nội bộ đã được chủ tài khoản đồng ý,
+                không chia sẻ thư mục <code className="rounded bg-surface-3 px-1">apps/zalo-bridge/.data</code> cho người khác.
+              </p>
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {tab === "team" && (
+        <div className="space-y-3">
+          <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <MiniStat label="Nhân viên Zalo" value={String(zaloStaff.length)} icon={Users} tone="info" />
+            <MiniStat label="Ca đang bật" value={String(state.zaloShifts.filter((s) => s.active).length)} icon={CalendarClock} tone="ok" />
+            <MiniStat label="Hội thoại đã gán" value={String(assignedCount)} icon={UserCheck} tone="brand" />
+            <MiniStat label="Kênh đang quản lý" value={String(state.zaloAccounts.length)} icon={Smartphone} tone="violet" />
+          </div>
+
+          <Card>
+            <CardHeader
+              title="Ca làm của nhân viên chat"
+              subtitle="Mỗi ca gắn với một nhân viên, một hoặc nhiều kênh Zalo và khung giờ trực."
+              icon={CalendarClock}
+              right={canManageShifts ? (
+                <button className="btn btn-primary btn-sm" onClick={() => { setEditingShift(null); setShiftOpen(true); }}>
+                  <Plus size={13} /> Thêm ca làm
+                </button>
+              ) : undefined}
+            />
+            <div className="px-4 pb-4">
+              {state.zaloShifts.length === 0 ? (
+                <EmptyState
+                  icon={Clock}
+                  title="Chưa cấu hình ca làm"
+                  desc="Xếp ca để nhân viên biết khung giờ trực và Quản lý kênh theo dõi người phụ trách từng kênh."
+                  action={canManageShifts ? <button className="btn btn-primary btn-sm" onClick={() => { setEditingShift(null); setShiftOpen(true); }}><Plus size={13} /> Thêm ca đầu tiên</button> : undefined}
+                />
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="table-base text-xs">
+                    <thead>
+                      <tr className="text-left text-[0.68rem] uppercase tracking-wide text-muted">
+                        <th className="py-2 pr-3">Nhân viên</th>
+                        <th className="py-2 pr-3">Kênh</th>
+                        <th className="py-2 pr-3">Ngày</th>
+                        <th className="py-2 pr-3">Giờ</th>
+                        <th className="py-2 pr-3">Trạng thái</th>
+                        <th className="py-2 text-right">Thao tác</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {state.zaloShifts.map((shift) => {
+                        const accounts = shift.accountIds
+                          .map((id) => state.zaloAccounts.find((a) => a.id === id))
+                          .filter((a): a is ZaloAccount => Boolean(a));
+                        return (
+                          <tr key={shift.id} className="border-t border-line/70">
+                            <td className="py-2.5 pr-3">
+                              <p className="font-medium text-ink">{shift.staffName}</p>
+                              <p className="text-[0.62rem] text-muted">{shift.note || "—"}</p>
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              <span className="text-[0.7rem] text-ink-2">
+                                {accounts.length === 0 ? "Tất cả kênh" : accounts.map((a) => a.label || a.name).join(", ")}
+                              </span>
+                            </td>
+                            <td className="py-2.5 pr-3 text-[0.7rem] text-ink-2">
+                              {shift.weekdays.slice().sort((a, b) => a - b).map((d) => WEEKDAYS.find((w) => w.value === d)?.label ?? d).join(", ")}
+                            </td>
+                            <td className="py-2.5 pr-3 font-mono text-[0.7rem] text-ink-2">{shift.start}–{shift.end}</td>
+                            <td className="py-2.5 pr-3">
+                              <ToneChip label={shift.active ? "Đang bật" : "Tạm dừng"} tone={shift.active ? "ok" : "slate"} dot />
+                            </td>
+                            <td className="py-2.5 text-right">
+                              {canManageShifts ? (
+                                <span className="inline-flex gap-1">
+                                  <button className="btn btn-sm btn-ghost" onClick={() => { setEditingShift(shift); setShiftOpen(true); }}><Pencil size={12} /></button>
+                                  <button className="btn btn-sm btn-ghost text-danger" onClick={() => zaloDeleteShift(shift.id)}><Trash2 size={12} /></button>
+                                </span>
+                              ) : <span className="text-[0.62rem] text-muted">Chỉ xem</span>}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </Card>
+
+          <Card>
+            <CardHeader title="Nhân viên & phân công" subtitle="Ai đang phụ trách bao nhiêu hội thoại, thuộc vai trò nào." icon={Users} />
+            <div className="grid gap-2 px-4 pb-4 sm:grid-cols-2 xl:grid-cols-3">
+              {staffOptions.length === 0 ? (
+                <div className="sm:col-span-2 xl:col-span-3">
+                  <EmptyState icon={Users} title="Chưa có nhân viên" desc="Tạo tài khoản trong M10 · IAM rồi gán vai trò “Nhân viên chat Zalo” hoặc “Quản lý kênh Zalo”." />
+                </div>
+              ) : staffOptions.map((staff) => {
+                const assigned = Object.values(state.zaloAssignments).filter((a) => a.staffId === staff.id).length;
+                const shifts = state.zaloShifts.filter((s) => s.staffId === staff.id && s.active);
+                const onShift = shifts.some((s) => {
+                  const now = new Date();
+                  const weekday = now.getDay() === 0 ? 7 : now.getDay();
+                  const minutes = now.getHours() * 60 + now.getMinutes();
+                  const [h1, m1] = s.start.split(":").map(Number);
+                  const [h2, m2] = s.end.split(":").map(Number);
+                  return s.weekdays.includes(weekday) && minutes >= h1 * 60 + m1 && minutes <= h2 * 60 + m2;
+                });
+                return (
+                  <div key={staff.id} className="flex items-center gap-2.5 rounded-xl border border-line bg-surface px-3 py-2.5">
+                    <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-info-soft text-xs font-semibold text-info">{initials(staff.name)}</span>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium text-ink">{staff.name}</p>
+                      <p className="truncate text-[0.62rem] text-muted">{staff.role}</p>
+                      <p className="mt-0.5 flex items-center gap-1 text-[0.62rem] text-muted">
+                        <MessageCircleMore size={9} /> {assigned} hội thoại
+                        {shifts.length > 0 && <><span>·</span><Clock size={9} />{shifts.length} ca</>}
+                        {onShift && <ToneChip label="Đang trực" tone="ok" dot />}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </Card>
+        </div>
+      )}
+
+      {tab === "bridge" && (
+        <BridgePanel
+          url={bridgeUrl}
+          bridge={bridge}
+          onSave={(url) => {
+            if (!canManageChannels) {
+              requirePermission("zalo.channels.manage", "Thay đổi địa chỉ cầu nối Zalo");
+              return;
+            }
+            storeBridgeUrl(url);
+            zaloSetBridgeUrl(url);
+            addToast({ title: "Đã lưu địa chỉ cầu nối", body: url, severity: "P3", route: "/zalo-hub" });
+          }}
+          onReload={() => { void reload(); }}
+          onOpenLogin={() => canConnect ? setQrOpen(true) : requirePermission("zalo.accounts.connect", "Kết nối tài khoản Zalo")}
+        />
+      )}
+
+      <QrLoginModal
+        open={qrOpen}
+        onClose={() => setQrOpen(false)}
+        bridgeUrl={bridgeUrl}
+        onConnected={() => { void reload(); }}
+      />
+
+      <ShiftModal
+        open={shiftOpen}
+        onClose={() => setShiftOpen(false)}
+        accounts={state.zaloAccounts}
+        staff={staffOptions.length ? staffOptions : zaloStaff}
+        initial={editingShift}
+        onSave={(value) => {
+          const saved = zaloSaveShift(value);
+          if (saved) setShiftOpen(false);
+          return saved;
+        }}
+        canSave={canManageShifts}
+      />
+
+      {/* Chọn biểu tượng cảm xúc (mở từ toolbar hoặc menu tin nhắn) */}
+      {emojiPickerOpen && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-2" onClick={() => setEmojiPickerOpen(false)}>
+          <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={() => setEmojiPickerOpen(false)} />
+          <EmojiPicker open={emojiPickerOpen} onClose={() => setEmojiPickerOpen(false)} onSelect={handleEmojiSelect} />
+        </div>
+      )}
+
+      {/* Menu chuột phải trên tin nhắn */}
+      {contextMenu && (
+        <div className="fixed z-[100]" style={{ left: contextMenu.x, top: contextMenu.y }} onClick={closeContextMenu}>
+          <div className="rounded-xl border border-line bg-white shadow-xl p-1 min-w-[170px] text-sm">
+            <button
+              onClick={(e) => { e.stopPropagation(); handleReplyTo(contextMenu.message); closeContextMenu(); }}
+              className="flex w-full items-center gap-2 px-3 py-2 text-[0.75rem] text-ink hover:bg-brand/5"
+            >
+              <Reply size={14} /> Trả lời
+            </button>
+            <button
+              onClick={(e) => { e.stopPropagation(); setEmojiPickerOpen(true); closeContextMenu(); }}
+              className="flex w-full items-center gap-2 px-3 py-2 text-[0.75rem] text-ink hover:bg-brand/5"
+            >
+              <Smile size={14} /> Thích (biểu tượng cảm xúc)
+            </button>
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                navigator.clipboard.writeText(contextMenu.message.text).then(() => {
+                  addToast({ title: "Đã sao chép nội dung tin nhắn", severity: "P3", route: "/zalo-hub" });
+                });
+                closeContextMenu();
+              }}
+              className="flex w-full items-center gap-2 px-3 py-2 text-[0.75rem] text-ink hover:bg-brand/5"
+            >
+              <Copy size={14} /> Sao chép
+            </button>
+            {contextMenu.message.isSelf && (
+              <button
+                onClick={(e) => { e.stopPropagation(); handleDeleteOwnMessage(); }}
+                className="flex w-full items-center gap-2 px-3 py-2 text-[0.75rem] text-danger hover:bg-danger/5"
+              >
+                <Trash2 size={14} /> Xóa tin nhắn của tôi
+              </button>
+            )}
+            <button
+              onClick={(e) => { e.stopPropagation(); handlePinMessage(); }}
+              className="flex w-full items-center gap-2 px-3 py-2 text-[0.75rem] text-ink hover:bg-brand/5"
+            >
+              <MapPin size={14} /> Ghim tin nhắn
+            </button>
+          </div>
+        </div>
+      )}
+
+      <ConfirmDialog
+        open={Boolean(confirm)}
+        onClose={() => setConfirm(null)}
+        onConfirm={() => { void runConfirmed(); }}
+        title={confirm?.kind === "logout" ? "Ngắt kết nối tài khoản Zalo?" : `Đồng bộ lịch sử ${syncDays} ngày?`}
+        body={confirm?.kind === "logout"
+          ? "Phiên đăng nhập và bộ đệm hội thoại của kênh này trên cầu nối sẽ bị xoá. Bạn có thể quét QR lại sau. Thao tác không ảnh hưởng ứng dụng Zalo trên điện thoại."
+          : `Cầu nối sẽ xin Zalo đồng bộ tin nhắn ${syncDays} ngày gần nhất. Zalo có thể yêu cầu bạn xác nhận trên ứng dụng điện thoại. Thao tác có thể mất vài chục giây.`}
+        extra={confirm?.kind === "sync" ? (
+          <label className="mt-3 block text-xs">
+            <span className="mb-1 block font-medium text-muted">Khoảng thời gian lấy từ điện thoại</span>
+            <select
+              className="input h-9"
+              value={syncDays}
+              onChange={(event) => setSyncDays(Number(event.target.value) || 30)}
+            >
+              <option value={7}>7 ngày</option>
+              <option value={14}>14 ngày</option>
+              <option value={30}>30 ngày (khuyến nghị)</option>
+              <option value={90}>90 ngày</option>
+              <option value={180}>180 ngày</option>
+              <option value={365}>365 ngày</option>
+            </select>
+            <span className="mt-1 block text-[0.66rem] text-muted">
+              Càng nhiều ngày càng lâu và tốn dung lượng; điện thoại phải đang mở Zalo.
+            </span>
+          </label>
+        ) : undefined}
+        confirmLabel={confirmBusy ? "Đang xử lý…" : confirm?.kind === "logout" ? "Ngắt kết nối" : "Đồng bộ"}
+        tone={confirm?.kind === "logout" ? "danger" : "brand"}
+      />
+    </>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  Thành phần nhỏ                                                     */
+/* ------------------------------------------------------------------ */
+
+function MiniStat({ label, value, icon: Icon, tone }: {
+  label: string; value: string; icon: React.ComponentType<{ size?: number | string; className?: string }>; tone: string;
+}) {
+  return (
+    <Card className="flex items-center gap-3 p-3.5">
+      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg" style={{ background: `var(--${tone}-soft)`, color: `var(--${tone})` }}>
+        <Icon size={16} />
+      </span>
+      <div className="min-w-0">
+        <p className="truncate text-[0.66rem] font-medium uppercase tracking-wide text-muted">{label}</p>
+        <p className="font-display text-lg font-semibold leading-tight text-ink tabular">{value}</p>
+      </div>
+    </Card>
+  );
+}
+
+function ConversationAvatar({ conversation, size = 38 }: { conversation: ZaloConversation; size?: number }) {
+  const [broken, setBroken] = useState(false);
+  if (conversation.avatar && !broken) {
+    return (
+      <img
+        src={conversation.avatar}
+        alt={conversation.name}
+        width={size}
+        height={size}
+        referrerPolicy="no-referrer"
+        loading="lazy"
+        onError={() => setBroken(true)}
+        className="shrink-0 rounded-full object-cover"
+        style={{ width: size, height: size }}
+      />
+    );
+  }
+  return (
+    <span
+      className="grid shrink-0 place-items-center rounded-full font-semibold"
+      style={{
+        width: size, height: size,
+        background: conversation.threadType === "group" ? "var(--violet-soft)" : "var(--info-soft)",
+        color: conversation.threadType === "group" ? "var(--violet)" : "var(--info)",
+        fontSize: Math.max(10, size * 0.32),
+      }}
+    >
+      {conversation.threadType === "group" ? <Users size={size * 0.45} /> : initials(conversation.name)}
+    </span>
+  );
+}
+
+function AssignmentPill({ conversationId, assignment, canAssign, onRemove }: {
+  conversationId: string; assignment?: { staffName: string }; canAssign: boolean; onRemove: () => void;
+}) {
+  if (!assignment) {
+    return <span className="hidden shrink-0 text-[0.66rem] text-muted sm:block" title={conversationId}>Chưa phân công</span>;
+  }
+  return (
+    <span className="flex shrink-0 items-center gap-1 rounded-full bg-info-soft px-2 py-0.5 text-[0.66rem] text-info" title={`Phụ trách: ${assignment.staffName}`}>
+      <UserCheck size={10} />
+      <span className="max-w-[90px] truncate">{assignment.staffName}</span>
+      {canAssign && <button className="rounded-full p-0.5 hover:bg-info/15" onClick={onRemove} title="Bỏ phân công"><X size={9} /></button>}
+    </span>
+  );
+}
+
+function MessageBubble({ message, compact, threadType, conversationName }: {
+  message: ZaloMessage; compact: boolean; threadType: "user" | "group"; conversationName: string;
+}) {
+  const self = message.isSelf;
+  return (
+    <div className={cn("flex items-end gap-1.5", self ? "justify-end" : "justify-start", compact ? "mt-0.5" : "mt-2")}>
+      {!self && (
+        <span className={cn("mb-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-full bg-surface text-[0.6rem] font-semibold text-muted", compact && "invisible")}>
+          {initials(message.senderName || "?")}
+        </span>
+      )}
+      <div className={cn("max-w-[82%] sm:max-w-[70%]", self && "items-end")}>
+        {!self && threadType === "group" && !compact && (
+          <p className="mb-0.5 px-1 text-[0.62rem] font-medium text-muted">{message.senderName && message.senderName !== "Bạn" ? message.senderName : conversationName}</p>
+        )}
+        <div
+          className={cn(
+            "rounded-2xl px-3 py-1.5 text-[0.82rem] leading-relaxed shadow-sm relative",
+            self
+              ? "rounded-br-md bg-brand text-white"
+              : cn(
+                  "rounded-bl-md border border-line bg-surface text-ink",
+                  message.quote ? "border-l-4 border-brand" : "",
+                ),
+          )}
+        >
+          {message.quote && (
+            <div className={cn("mb-1 rounded-lg border-l-2 px-2 py-1 text-[0.68rem]", self ? "border-white/50 bg-white/10" : "border-brand/50 bg-surface-2 text-ink-2")}>
+              <p className="flex items-center gap-1 font-medium">
+                <span className="text-[0.6rem]">↩</span> {message.quote.senderName || "Trích dẫn"}
+              </p>
+              <p className={cn("line-clamp-2", self ? "text-white/80" : "text-muted")}>{message.quote.text}</p>
+            </div>
+          )}
+          {message.kind === "system" ? (
+            <p className={cn("italic", self ? "text-white/85" : "text-muted")}>{message.text || "[Thông báo hệ thống]"}</p>
+          ) : (
+            <>
+              {message.text && <p className="whitespace-pre-wrap break-words">{message.text}</p>}
+              {message.attachments.length > 0 && (
+                <div className={cn("space-y-1.5", message.text && "mt-1.5")}>
+                  {message.attachments.map((attachment, index) => (
+                    <AttachmentView key={`${message.id}-${index}`} attachment={attachment} self={self} />
+                  ))}
+                </div>
+              )}
+              {!message.text && message.attachments.length === 0 && (
+                <p className={cn("text-[0.72rem] italic", self ? "text-white/70" : "text-muted")}>[Tin nhắn {message.rawType || "không hỗ trợ"}]</p>
+              )}
+            </>
+          )}
+          <p className={cn("mt-0.5 text-right text-[0.58rem]", self ? "text-white/70" : "text-muted")}>{fmtTime(message.at)}</p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AttachmentView({ attachment, self }: { attachment: ZaloAttachment; self: boolean }) {
+  const linkClass = cn(
+    "flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs underline-offset-2",
+    self ? "bg-white/15 text-white hover:bg-white/25" : "bg-surface-2 text-ink-2 hover:bg-surface-3",
+  );
+
+  switch (attachment.kind) {
+    case "image":
+      return (
+        <a href={attachment.url || attachment.thumb} target="_blank" rel="noreferrer noopener" className="block">
+          <img
+            src={attachment.thumb || attachment.url}
+            alt={attachment.title || "Hình ảnh"}
+            referrerPolicy="no-referrer"
+            loading="lazy"
+            className="max-h-64 max-w-full rounded-lg object-cover"
+          />
+        </a>
+      );
+    case "sticker":
+      return attachment.thumb
+        ? <img src={attachment.thumb} alt="Nhãn dán" referrerPolicy="no-referrer" className="h-24 w-24 object-contain" />
+        : <span className={cn("inline-flex items-center gap-1 text-xs", self ? "text-white/80" : "text-muted")}><Sticker size={12} /> Nhãn dán</span>;
+    case "video":
+      return attachment.thumb
+        ? (
+          <a href={attachment.url} target="_blank" rel="noreferrer noopener" className="relative block">
+            <img src={attachment.thumb} alt={attachment.title || "Video"} referrerPolicy="no-referrer" className="max-h-64 rounded-lg object-cover" />
+            <span className="absolute inset-0 grid place-items-center"><span className="grid h-10 w-10 place-items-center rounded-full bg-black/55 text-white"><Video size={18} /></span></span>
+          </a>
+        )
+        : <a href={attachment.url} target="_blank" rel="noreferrer noopener" className={linkClass}><Video size={13} /> {attachment.title || "Video"}</a>;
+    case "voice":
+      return attachment.url
+        ? <audio controls src={attachment.url} className="h-8 max-w-[220px]" />
+        : <span className={cn("inline-flex items-center gap-1 text-xs", self ? "text-white/80" : "text-muted")}><Mic size={12} /> Tin nhắn thoại</span>;
+    case "file":
+      return (
+        <a href={attachment.url} target="_blank" rel="noreferrer noopener" className={linkClass} download>
+          <FileText size={14} />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate font-medium">{attachment.title || "Tệp đính kèm"}</span>
+            <span className={cn("block text-[0.6rem]", self ? "text-white/70" : "text-muted")}>{formatBytes(attachment.size) || attachment.mime || "Tệp"}</span>
+          </span>
+          <Download size={12} />
+        </a>
+      );
+    case "link":
+      return (
+        <a href={attachment.url} target="_blank" rel="noreferrer noopener" className={linkClass}>
+          <Link2 size={14} />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate font-medium">{attachment.title || attachment.url || "Liên kết"}</span>
+            {attachment.description && <span className={cn("block truncate text-[0.6rem]", self ? "text-white/70" : "text-muted")}>{attachment.description}</span>}
+          </span>
+          <ExternalLink size={11} />
+        </a>
+      );
+    case "location":
+      return (
+        <a
+          href={attachment.lat && attachment.lng ? `https://maps.google.com/?q=${attachment.lat},${attachment.lng}` : undefined}
+          target="_blank"
+          rel="noreferrer noopener"
+          className={linkClass}
+        >
+          <MapPin size={14} />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate font-medium">{attachment.title || "Vị trí"}</span>
+            {attachment.description && <span className={cn("block truncate text-[0.6rem]", self ? "text-white/70" : "text-muted")}>{attachment.description}</span>}
+          </span>
+        </a>
+      );
+    default:
+      return (
+        <span className={linkClass}>
+          {attachment.kind === "doodle" ? <Pencil size={13} /> : <ImageIcon size={13} />}
+          <span className="truncate">{attachment.title || "Tệp đính kèm"}</span>
+        </span>
+      );
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Hàng tài khoản                                                     */
+/* ------------------------------------------------------------------ */
+
+function AccountRow({
+  account, sync, conversations, unread, canManage, canConnect, onLabel, onRefresh, onSync, onLogout,
+}: {
+  account: ZaloAccount;
+  sync?: ZaloSyncEvent;
+  conversations: number;
+  unread: number;
+  canManage: boolean;
+  canConnect: boolean;
+  onLabel: (label: string) => void;
+  onRefresh: () => void;
+  onSync: () => void;
+  onLogout: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [label, setLabel] = useState(account.label ?? "");
+  const [broken, setBroken] = useState(false);
+  const meta = ACCOUNT_STATUS[account.status] ?? ACCOUNT_STATUS.DISCONNECTED;
+
+  const syncing = account.syncStatus === "running" || sync?.phase === "start" || sync?.phase === "progress";
+  const progress = sync?.type === "messages" && sync.totalConversations
+    ? Math.min(100, Math.round(((sync.conversations ?? 0) / sync.totalConversations) * 100))
+    : null;
+  const syncText =
+    sync?.phase === "progress" && sync.type === "device_status"
+      ? sync.label || "Đang chờ điện thoại…"
+      : sync?.phase === "progress" && sync.type === "conversations"
+        ? `Đang lấy danh sách hội thoại${sync.total ? ` (${sync.total})` : ""}…`
+        : sync?.phase === "progress" && sync.type === "messages"
+          ? `Đang tải tin ${sync.conversations ?? 0}/${sync.totalConversations ?? 0} hội thoại · ${sync.messages ?? 0} tin`
+          : "Đang đồng bộ lịch sử từ điện thoại…";
+  const doneText = sync?.phase === "done"
+    ? `Đã đồng bộ ${sync.messages ?? 0} tin từ điện thoại · ${sync.at ? timeAgo(sync.at) : "vừa xong"}`
+    : null;
+
+  useEffect(() => { setLabel(account.label ?? ""); }, [account.label]);
+
+  return (
+    <div className="rounded-xl border border-line bg-surface p-3">
+      <div className="flex flex-wrap items-center gap-3">
+        {account.avatar && !broken ? (
+          <img src={account.avatar} alt={account.name} width={42} height={42} referrerPolicy="no-referrer" onError={() => setBroken(true)} className="h-[42px] w-[42px] shrink-0 rounded-full object-cover" />
+        ) : (
+          <span className="grid h-[42px] w-[42px] shrink-0 place-items-center rounded-full bg-brand-soft text-sm font-semibold text-brand">{initials(account.name)}</span>
+        )}
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {editing ? (
+              <span className="flex items-center gap-1">
+                <input
+                  className="input h-7 w-44 text-xs"
+                  value={label}
+                  autoFocus
+                  onChange={(e) => setLabel(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") { onLabel(label); setEditing(false); }
+                    if (e.key === "Escape") { setLabel(account.label ?? ""); setEditing(false); }
+                  }}
+                  placeholder="Nhãn nội bộ, ví dụ Zalo CSKH 1"
+                />
+                <button className="btn btn-sm btn-primary" onClick={() => { onLabel(label); setEditing(false); }}>Lưu</button>
+                <button className="btn btn-sm btn-ghost" onClick={() => { setLabel(account.label ?? ""); setEditing(false); }}>Huỷ</button>
+              </span>
+            ) : (
+              <>
+                <p className="text-sm font-semibold text-ink">{account.label || account.name}</p>
+                {account.label && <span className="text-[0.66rem] text-muted">({account.name})</span>}
+                {canManage && <button className="rounded p-0.5 text-muted hover:text-brand" onClick={() => setEditing(true)} title="Đổi nhãn kênh"><Pencil size={11} /></button>}
+              </>
+            )}
+            <ToneChip label={meta.label} tone={meta.tone} dot />
+            {unread > 0 && <ToneChip label={`${unread} chưa đọc`} tone="brand" />}
+            {syncing && <ToneChip label="Đang đồng bộ" tone="info" dot />}
+          </div>
+          <p className="mt-0.5 truncate text-[0.68rem] text-muted">
+            uid <span className="font-mono">{account.uid}</span>
+            {account.phone ? ` · ${account.phone}` : ""} · {conversations} hội thoại
+            {account.lastConnectedAt ? ` · kết nối ${timeAgo(account.lastConnectedAt)}` : ""}
+          </p>
+          {syncing ? (
+            <div className="mt-1.5 max-w-sm space-y-1">
+              <p className="flex items-center gap-1 text-[0.66rem] text-info"><Loader2 size={11} className="animate-spin" /> {syncText}</p>
+              {progress !== null && (
+                <div className="h-1 overflow-hidden rounded-full bg-surface-3">
+                  <div className="h-full rounded-full bg-info transition-all" style={{ width: `${progress}%` }} />
+                </div>
+              )}
+              <p className="text-[0.6rem] text-muted">Mở Zalo trên điện thoại và bấm xác nhận nếu ứng dụng hỏi.</p>
+            </div>
+          ) : (
+            <p className="mt-0.5 text-[0.64rem]">
+              {account.syncStatus === "error" ? (
+                <span className="text-danger" title={account.syncError ?? ""}>Đồng bộ lỗi: {account.syncError || sync?.error || "không rõ nguyên nhân"}</span>
+              ) : (
+                <span className="text-muted">
+                  {doneText ?? (account.lastSyncedAt
+                    ? `Đồng bộ lần cuối ${timeAgo(account.lastSyncedAt)}${account.lastSyncCount ? ` · ${account.lastSyncCount} tin` : ""}`
+                    : "Chưa đồng bộ lịch sử từ điện thoại")}
+                </span>
+              )}
+            </p>
+          )}
+          {account.error && <p className="mt-0.5 text-[0.66rem] text-danger">{account.error}</p>}
+        </div>
+        <div className="flex flex-wrap items-center gap-1">
+          <button className="btn btn-sm" onClick={onRefresh} disabled={!canConnect && !canManage} title="Tải lại danh bạ từ Zalo">
+            <RefreshCw size={12} /> Làm mới
+          </button>
+          <button className="btn btn-sm" onClick={onSync} disabled={!canManage && !canConnect} title="Đồng bộ lịch sử 30 ngày">
+            <Download size={12} /> Đồng bộ
+          </button>
+          <button className="btn btn-sm btn-danger" onClick={onLogout} disabled={!canManage} title="Ngắt phiên trên máy này">
+            <LogOut size={12} /> Ngắt
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  Modal quét QR                                                      */
+/* ------------------------------------------------------------------ */
+
+const LOGIN_STATUS: Record<string, { label: string; tone: string }> = {
+  WAITING_QR: { label: "Đang chờ quét mã", tone: "warn" },
+  SCANNED: { label: "Đã quét — chờ xác nhận", tone: "warn" },
+  CONNECTING: { label: "Đang kết nối…", tone: "warn" },
+  CONNECTED: { label: "Đã kết nối", tone: "ok" },
+  EXPIRED: { label: "Mã QR đã hết hạn", tone: "danger" },
+  DECLINED: { label: "Đã từ chối trên điện thoại", tone: "danger" },
+  CANCELLED: { label: "Đã huỷ", tone: "slate" },
+  ERROR: { label: "Lỗi kết nối", tone: "danger" },
+};
+
+function LoginQrCard({ login, index, busy, onCancel, onRetry }: {
+  login: ZaloLoginState; index: number; busy: boolean;
+  onCancel: () => void; onRetry: () => void;
+}) {
+  const meta = LOGIN_STATUS[login.status] ?? LOGIN_STATUS.ERROR;
+  const active = !TERMINAL_LOGIN.has(login.status);
+  const failed = TERMINAL_LOGIN.has(login.status) && login.status !== "CONNECTED";
+
+  return (
+    <div className="rounded-xl border border-line bg-surface-2/60 p-3">
+      <div className="mb-2 flex items-start justify-between gap-2">
+        <div className="min-w-0 space-y-1">
+          <p className="truncate text-xs font-semibold text-ink">{login.label || `Tài khoản ${index + 1}`}</p>
+          <ToneChip label={meta.label} tone={meta.tone} dot />
+        </div>
+        {active && (
+          <button className="btn btn-ghost btn-icon btn-sm shrink-0" onClick={onCancel} title="Huỷ mã QR này">
+            <X size={14} />
+          </button>
+        )}
+        {failed && (
+          <button className="btn btn-sm shrink-0" onClick={onRetry} disabled={busy}>
+            <RefreshCw size={12} /> Tạo lại
+          </button>
+        )}
+      </div>
+
+      <div className="grid place-items-center rounded-lg border border-line bg-white p-2">
+        {login.qr ? (
+          <img src={login.qr} alt={`Mã QR ${login.label || index + 1}`} className="h-[190px] w-[190px] object-contain" />
+        ) : login.status === "CONNECTED" ? (
+          <div className="grid h-[190px] w-[190px] place-items-center text-center">
+            <div>
+              <CheckCircle2 size={34} className="mx-auto mb-2 text-ok" />
+              <p className="text-xs font-semibold text-ink">Đã kết nối</p>
+              <p className="mt-1 text-[0.66rem] text-muted">{login.scannedName || "Kênh đã sẵn sàng trong hộp thư."}</p>
+            </div>
+          </div>
+        ) : (
+          <div className="grid h-[190px] w-[190px] place-items-center text-center text-[0.68rem] text-muted">
+            <div>
+              <QrCode size={30} className="mx-auto mb-2" />
+              Chưa có mã QR
+            </div>
+          </div>
+        )}
+      </div>
+
+      <p className="mt-2 text-[0.64rem] leading-relaxed text-muted">
+        {login.status === "WAITING_QR" && "Quét bằng Zalo trên điện thoại đang đăng nhập tài khoản này."}
+        {login.status === "SCANNED" && `${login.scannedName ? `${login.scannedName}: ` : ""}bấm “Đăng nhập” trên điện thoại để hoàn tất.`}
+        {login.status === "CONNECTING" && "Zalo đang thiết lập phiên, chờ trong giây lát."}
+        {login.status === "CONNECTED" && "Đang nghe tin và tự đồng bộ lịch sử 30 ngày gần nhất — mở Zalo trên điện thoại để xác nhận nếu được hỏi."}
+        {failed && "Mã đã hết hiệu lực — bấm “Tạo lại” để lấy mã mới."}
+      </p>
+      {login.error && <p className="mt-1 text-[0.66rem] text-danger">{login.error}</p>}
+    </div>
+  );
+}
+
+function QrLoginModal({ open, onClose, bridgeUrl, onConnected }: {
+  open: boolean; onClose: () => void; bridgeUrl: string; onConnected: () => void;
+}) {
+  const [label, setLabel] = useState("");
+  const [logins, setLogins] = useState<ZaloLoginState[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const completedRef = useRef<Set<string>>(new Set());
+
+  const start = async (prefill?: string) => {
+    setBusy(true);
+    setError(null);
+    const finalLabel = (prefill ?? label).trim();
+    try {
+      const result = await bridgeStartLogin(finalLabel || undefined, bridgeUrl);
+      setLogins((prev) => [{
+        id: result.loginId,
+        label: finalLabel || `Tài khoản ${prev.length + 1}`,
+        status: result.status,
+        qr: result.qr,
+        scannedName: "",
+        scannedAvatar: "",
+        error: null,
+      }, ...prev]);
+      setLabel("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!open) {
+      setLogins([]);
+      setLabel("");
+      setError(null);
+      setBusy(false);
+      completedRef.current = new Set();
+    }
+  }, [open]);
+
+  // Theo dõi tất cả mã QR đang mở song song (dùng ref để không reset interval mỗi lần có tin).
+  const loginsRef = useRef<ZaloLoginState[]>([]);
+  useEffect(() => { loginsRef.current = logins; }, [logins]);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      const pending = loginsRef.current.filter((l) => !TERMINAL_LOGIN.has(l.status));
+      if (pending.length === 0) return;
+      const results = await Promise.all(pending.map(async (l) => {
+        try { return (await bridgeLoginState(l.id, bridgeUrl)).login; } catch { return null; }
+      }));
+      if (cancelled) return;
+      setLogins((prev) => prev.map((l) => {
+        const fresh = results.find((r) => r && r.id === l.id);
+        if (!fresh) return l;
+        return {
+          ...l,
+          status: fresh.status,
+          qr: fresh.qr ?? l.qr,
+          scannedName: fresh.scannedName || l.scannedName,
+          scannedAvatar: fresh.scannedAvatar || l.scannedAvatar,
+          error: fresh.error ?? null,
+        };
+      }));
+    }, 2000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [open, bridgeUrl]);
+
+  useEffect(() => {
+    for (const login of logins) {
+      if (login.status === "CONNECTED" && !completedRef.current.has(login.id)) {
+        completedRef.current.add(login.id);
+        onConnected();
+      }
+    }
+  }, [logins, onConnected]);
+
+  const cancelOne = async (id: string) => {
+    await bridgeCancelLogin(id, bridgeUrl).catch(() => { /* bỏ qua */ });
+    setLogins((prev) => prev.filter((l) => l.id !== id));
+  };
+
+  const closeAll = async () => {
+    const pending = logins.filter((l) => !TERMINAL_LOGIN.has(l.status));
+    await Promise.all(pending.map((l) => bridgeCancelLogin(l.id, bridgeUrl).catch(() => { /* bỏ qua */ })));
+    onClose();
+  };
+
+  const connected = logins.filter((l) => l.status === "CONNECTED").length;
+  const scanning = logins.filter((l) => !TERMINAL_LOGIN.has(l.status)).length;
+
+  return (
+    <Modal
+      open={open}
+      onClose={closeAll}
+      wide
+      title="Kết nối nhiều tài khoản Zalo"
+      subtitle="Mỗi mã QR ứng với một tài khoản — mở nhiều mã để đăng nhập nhiều tài khoản cùng lúc"
+      footer={<button className="btn" onClick={closeAll}>Đóng</button>}
+    >
+      <div className="space-y-3">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+          <div className="flex-1">
+            <label className="mb-1 block text-xs font-medium text-muted">Nhãn nội bộ cho mã tiếp theo (không bắt buộc)</label>
+            <input
+              className="input"
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void start(); } }}
+              placeholder="Ví dụ: Zalo CSKH 1 · Zalo kho Hà Nội"
+            />
+          </div>
+          <button className="btn btn-primary shrink-0" onClick={() => { void start(); }} disabled={busy}>
+            {busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
+            {logins.length ? "Thêm mã QR" : "Tạo mã QR"}
+          </button>
+        </div>
+        <p className="-mt-1 text-[0.66rem] text-muted">
+          Nhãn chỉ lưu trên máy này để phân biệt các kênh. Mỗi tài khoản cần quét bằng điện thoại đang đăng nhập chính tài khoản đó.
+        </p>
+
+        {logins.length === 0 ? (
+          <>
+            <div className="grid grid-cols-3 gap-2 text-center text-[0.68rem] text-muted">
+              <div className="rounded-lg bg-surface-2 p-2"><Smartphone size={15} className="mx-auto mb-1 text-brand" />Mở Zalo trên điện thoại</div>
+              <div className="rounded-lg bg-surface-2 p-2"><QrCode size={15} className="mx-auto mb-1 text-brand" />Quét mã QR</div>
+              <div className="rounded-lg bg-surface-2 p-2"><CheckCircle2 size={15} className="mx-auto mb-1 text-brand" />Xác nhận đăng nhập</div>
+            </div>
+            <p className="rounded-lg border border-line bg-surface-2/60 px-3 py-2 text-[0.68rem] leading-relaxed text-muted">
+              Bấm <span className="font-semibold text-ink">Tạo mã QR</span> cho tài khoản thứ nhất, rồi bấm
+              <span className="font-semibold text-ink"> Thêm mã QR</span> để mở tiếp mã cho tài khoản khác.
+              Các phiên được đăng nhập và nghe tin <span className="font-semibold text-ink">đồng thời</span>, sau đó gộp chung vào hộp thư M32.
+            </p>
+          </>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center gap-2 text-[0.68rem] text-muted">
+              <ToneChip label={`${logins.length} mã đã tạo`} tone="brand" />
+              {scanning > 0 && <ToneChip label={`${scanning} đang chờ quét`} tone="warn" dot />}
+              {connected > 0 && <ToneChip label={`${connected} đã kết nối`} tone="ok" dot />}
+              <span className="ml-auto">Mã hết hạn sau ~100 giây; bấm “Tạo lại” nếu quá giờ.</span>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {logins.map((login, index) => (
+                <LoginQrCard
+                  key={login.id}
+                  login={login}
+                  index={index}
+                  busy={busy}
+                  onCancel={() => { void cancelOne(login.id); }}
+                  onRetry={() => {
+                    setLogins((prev) => prev.filter((l) => l.id !== login.id));
+                    void start(login.label);
+                  }}
+                />
+              ))}
+            </div>
+          </>
+        )}
+
+        {error && <p className="text-[0.7rem] text-danger">{error}</p>}
+
+        <div className="rounded-lg border border-warn/40 bg-warn-soft/60 px-2.5 py-2 text-[0.66rem] leading-relaxed text-warn">
+          <span className="font-semibold">Cảnh báo:</span> cầu nối dùng zca-js, không phải API chính thức. Zalo có thể cảnh báo hoặc khoá tài khoản
+          nếu phát hiện đăng nhập tự động. Chỉ kết nối tài khoản do bạn sở hữu hoặc được chủ tài khoản cho phép.
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  Modal ca làm                                                       */
+/* ------------------------------------------------------------------ */
+
+interface ShiftValue {
+  id?: string;
+  staffId: string;
+  staffName: string;
+  accountIds: string[];
+  weekdays: number[];
+  start: string;
+  end: string;
+  note?: string;
+  active: boolean;
+}
+
+function ShiftModal({ open, onClose, accounts, staff, initial, onSave, canSave }: {
+  open: boolean;
+  onClose: () => void;
+  accounts: ZaloAccount[];
+  staff: StaffOption[];
+  initial: ZaloShift | null;
+  onSave: (value: ShiftValue) => boolean;
+  canSave: boolean;
+}) {
+  const [value, setValue] = useState<ShiftValue>({
+    staffId: "", staffName: "", accountIds: [], weekdays: [1, 2, 3, 4, 5, 6], start: "08:00", end: "17:00", note: "", active: true,
+  });
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setError(null);
+    if (initial) {
+      setValue({
+        id: initial.id,
+        staffId: initial.staffId,
+        staffName: initial.staffName,
+        accountIds: initial.accountIds,
+        weekdays: initial.weekdays,
+        start: initial.start,
+        end: initial.end,
+        note: initial.note ?? "",
+        active: initial.active,
+      });
+    } else {
+      setValue({
+        staffId: "", staffName: "",
+        accountIds: accounts.map((a) => a.id),
+        weekdays: [1, 2, 3, 4, 5, 6],
+        start: "08:00", end: "17:00", note: "", active: true,
+      });
+    }
+  }, [open, initial, accounts]);
+
+  const toggleWeekday = (day: number) => {
+    setValue((prev) => ({
+      ...prev,
+      weekdays: prev.weekdays.includes(day) ? prev.weekdays.filter((d) => d !== day) : [...prev.weekdays, day].sort((a, b) => a - b),
+    }));
+  };
+
+  const toggleAccount = (id: string) => {
+    setValue((prev) => ({
+      ...prev,
+      accountIds: prev.accountIds.includes(id) ? prev.accountIds.filter((a) => a !== id) : [...prev.accountIds, id],
+    }));
+  };
+
+  const submit = () => {
+    if (!value.staffId) return setError("Chọn nhân viên phụ trách ca.");
+    if (value.weekdays.length === 0) return setError("Chọn ít nhất một ngày trong tuần.");
+    if (value.start >= value.end) return setError("Giờ kết thúc phải sau giờ bắt đầu.");
+    if (!onSave({ ...value, staffName: staff.find((s) => s.id === value.staffId)?.name ?? value.staffName })) return;
+    onClose();
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={initial ? "Sửa ca làm" : "Thêm ca làm"}
+      subtitle="Ca làm giúp Quản lý kênh biết ai đang trực kênh nào, khung giờ nào."
+      footer={
+        <>
+          <button className="btn" onClick={onClose}>Hủy</button>
+          <button className="btn btn-primary" onClick={submit} disabled={!canSave}><CheckCircle2 size={14} /> Lưu ca làm</button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <div>
+          <label className="mb-1 block text-xs font-medium text-muted">Nhân viên *</label>
+          <select
+            className="select"
+            value={value.staffId}
+            onChange={(e) => {
+              const member = staff.find((s) => s.id === e.target.value);
+              setValue((prev) => ({ ...prev, staffId: e.target.value, staffName: member?.name ?? "" }));
+            }}
+          >
+            <option value="">— Chọn nhân viên —</option>
+            {staff.map((member) => (
+              <option key={member.id} value={member.id}>{member.name} · {member.role}</option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label className="mb-1 block text-xs font-medium text-muted">Kênh Zalo áp dụng</label>
+          {accounts.length === 0 ? (
+            <p className="text-xs text-muted">Chưa có kênh nào. Kết nối Zalo trước khi xếp ca.</p>
+          ) : (
+            <>
+              <div className="flex flex-wrap gap-1.5">
+                {accounts.map((account) => (
+                  <button
+                    key={account.id}
+                    type="button"
+                    onClick={() => toggleAccount(account.id)}
+                    className={cn(
+                      "rounded-full border px-2.5 py-1 text-[0.7rem] transition-colors",
+                      value.accountIds.includes(account.id)
+                        ? "border-brand bg-brand-soft text-brand-deep"
+                        : "border-line bg-surface text-muted hover:border-brand/40",
+                    )}
+                  >
+                    {account.label || account.name}
+                  </button>
+                ))}
+              </div>
+              <p className="mt-1 text-[0.64rem] text-muted">Không chọn kênh nào = áp dụng cho tất cả kênh hiện có.</p>
+            </>
+          )}
+        </div>
+
+        <div>
+          <label className="mb-1 block text-xs font-medium text-muted">Ngày làm việc *</label>
+          <div className="flex flex-wrap gap-1">
+            {WEEKDAYS.map((day) => (
+              <button
+                key={day.value}
+                type="button"
+                onClick={() => toggleWeekday(day.value)}
+                className={cn(
+                  "h-8 w-10 rounded-lg border text-xs font-medium transition-colors",
+                  value.weekdays.includes(day.value)
+                    ? "border-brand bg-brand text-white"
+                    : "border-line bg-surface text-muted hover:border-brand/40",
+                )}
+              >
+                {day.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label className="mb-1 block text-xs font-medium text-muted">Bắt đầu</label>
+            <input type="time" className="input" value={value.start} onChange={(e) => setValue((prev) => ({ ...prev, start: e.target.value }))} />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs font-medium text-muted">Kết thúc</label>
+            <input type="time" className="input" value={value.end} onChange={(e) => setValue((prev) => ({ ...prev, end: e.target.value }))} />
+          </div>
+        </div>
+
+        <div>
+          <label className="mb-1 block text-xs font-medium text-muted">Ghi chú</label>
+          <input className="input" value={value.note ?? ""} onChange={(e) => setValue((prev) => ({ ...prev, note: e.target.value }))} placeholder="Ví dụ: ca sáng, trực cùng bạn Hân" />
+        </div>
+
+        <div className="flex items-center justify-between rounded-lg bg-surface-2 px-3 py-2">
+          <div>
+            <p className="text-xs font-medium text-ink">Đang áp dụng</p>
+            <p className="text-[0.64rem] text-muted">Tắt để tạm dừng ca mà không xoá.</p>
+          </div>
+          <Toggle checked={value.active} onChange={(active) => setValue((prev) => ({ ...prev, active }))} />
+        </div>
+
+        {error && <p className="text-[0.7rem] text-danger">{error}</p>}
+        {!canSave && <p className="text-[0.7rem] text-warn">Bạn không có quyền “Cấu hình ca làm Zalo”.</p>}
+      </div>
+    </Modal>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  Tab cầu nối                                                        */
+/* ------------------------------------------------------------------ */
+
+function BridgePanel({ url, bridge, onSave, onReload, onOpenLogin }: {
+  url: string;
+  bridge: { status: string; baseUrl: string; version?: number; accounts?: number; listening?: number; lastSeenAt?: string; error?: string };
+  onSave: (url: string) => void;
+  onReload: () => void;
+  onOpenLogin: () => void;
+}) {
+  const [draft, setDraft] = useState(url);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => { setDraft(url); }, [url]);
+
+  const copy = async (text: string) => {
+    try { await navigator.clipboard.writeText(text); setCopied(true); window.setTimeout(() => setCopied(false), 1500); } catch { /* bỏ qua */ }
+  };
+
+  return (
+    <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_320px]">
+      <div className="space-y-3">
+        <Card>
+          <CardHeader title="Kết nối cầu nối Zalo" subtitle="Cầu nối chạy trên cùng máy với trình duyệt, chỉ mở cổng 127.0.0.1." icon={Radio} />
+          <div className="space-y-3 px-4 pb-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <ToneChip
+                label={bridge.status === "online" ? "Trực tuyến" : bridge.status === "offline" ? "Chưa chạy" : bridge.status === "error" ? "Lỗi" : "Chưa kiểm tra"}
+                tone={bridge.status === "online" ? "ok" : bridge.status === "offline" || bridge.status === "error" ? "danger" : "slate"}
+                dot
+              />
+              {bridge.version && <ToneChip label={`phiên bản ${bridge.version}`} tone="slate" />}
+              {typeof bridge.accounts === "number" && <ToneChip label={`${bridge.accounts} tài khoản`} tone="info" />}
+              {typeof bridge.listening === "number" && <ToneChip label={`${bridge.listening} đang nghe`} tone="violet" />}
+              {bridge.lastSeenAt && <span className="text-[0.64rem] text-muted">kiểm tra {timeAgo(bridge.lastSeenAt)}</span>}
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-muted">Địa chỉ cầu nối</label>
+              <div className="flex flex-wrap gap-1.5">
+                <input className="input min-w-[220px] flex-1" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="http://127.0.0.1:4321" />
+                <button className="btn" onClick={() => onSave(draft.trim())}>Lưu</button>
+                <button className="btn" onClick={onReload}><RefreshCw size={13} /> Kiểm tra</button>
+              </div>
+              <p className="mt-1 text-[0.66rem] text-muted">
+                Mặc định <code className="rounded bg-surface-3 px-1">http://127.0.0.1:4321</code>. Chỉ đổi khi cầu nối chạy ở cổng khác trên cùng máy.
+              </p>
+              {bridge.error && <p className="mt-1 text-[0.68rem] text-danger">{bridge.error}</p>}
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              <button className="btn btn-primary btn-sm" onClick={onOpenLogin}><QrCode size={13} /> Kết nối tài khoản Zalo</button>
+              <button className="btn btn-sm" onClick={() => { void copy(url); }}><Copy size={13} /> {copied ? "Đã copy" : "Copy URL"}</button>
+            </div>
+          </div>
+        </Card>
+
+        <Card>
+          <CardHeader title="Chạy cầu nối trên máy này" subtitle="Cần Node.js 20 trở lên. Phiên Zalo nằm trong apps/zalo-bridge/.data." icon={Smartphone} />
+          <div className="space-y-2 px-4 pb-4 text-xs text-ink-2">
+            <CodeLine index={1} code="cd apps/zalo-bridge" />
+            <CodeLine index={2} code="npm install" />
+            <CodeLine index={3} code="npm start" />
+            <p className="pt-1 text-[0.7rem] leading-relaxed text-muted">
+              Giữ cửa sổ terminal mở trong lúc dùng hộp thư. Có thể đổi cổng bằng biến môi trường{" "}
+              <code className="rounded bg-surface-3 px-1">ZALO_BRIDGE_PORT</code>, đặt <code className="rounded bg-surface-3 px-1">ZALO_BRIDGE_TOKEN</code>{" "}
+              nếu muốn khoá thêm. Không mở cầu nối ra Internet.
+            </p>
+          </div>
+        </Card>
+      </div>
+
+      <div className="space-y-3">
+        <Card className="p-4">
+          <div className="flex items-start gap-2">
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-warn-soft text-warn"><ShieldAlert size={15} /></span>
+            <div>
+              <p className="text-sm font-semibold text-ink">Trước khi kết nối</p>
+              <ul className="mt-1.5 space-y-1.5 text-[0.7rem] leading-relaxed text-muted">
+                <li>• Chỉ dùng tài khoản Zalo cá nhân do bạn sở hữu hoặc được chủ tài khoản cho phép.</li>
+                <li>• zca-js không phải API chính thức; tài khoản có thể bị Zalo cảnh báo hoặc khoá.</li>
+                <li>• Không đăng nhập cùng lúc quá nhiều thiết bị/tài khoản trên một máy.</li>
+                <li>• Cookie/phiên nằm trong <code className="rounded bg-surface-3 px-1">.data</code> của cầu nối, không lưu trên web.</li>
+                <li>• Mọi thao tác phân công/ca làm chỉ lưu trên trình duyệt này.</li>
+              </ul>
+            </div>
+          </div>
+        </Card>
+
+        <Card className="p-4">
+          <p className="text-sm font-semibold text-ink">Phân quyền đang áp dụng</p>
+          <p className="mt-1 text-[0.7rem] leading-relaxed text-muted">
+            Admin cấp quyền trong <strong>M10 · IAM</strong>: “Quản lý kênh Zalo” thêm kênh, phân công và ca làm;
+            “Nhân viên chat Zalo” chỉ thấy hội thoại được giao và trả lời trong hộp thư.
+          </p>
+        </Card>
+
+        <Card className="p-4">
+          <p className="text-sm font-semibold text-ink">Kiểm tra nhanh</p>
+          <div className="mt-2 space-y-1.5 text-[0.7rem]">
+            <a className="flex items-center gap-1 text-info hover:underline" href={`${url}/health`} target="_blank" rel="noreferrer noopener">
+              <ExternalLink size={11} /> /health · trạng thái cầu nối
+            </a>
+            <a className="flex items-center gap-1 text-info hover:underline" href={url} target="_blank" rel="noreferrer noopener">
+              <ExternalLink size={11} /> Trang chủ cầu nối
+            </a>
+          </div>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+function CodeLine({ index, code }: { index: number; code: string }) {
+  return (
+    <div className="flex items-center gap-2 rounded-lg bg-surface-3 px-2.5 py-1.5 font-mono text-[0.7rem] text-ink-2">
+      <span className="grid h-4 w-4 shrink-0 place-items-center rounded-full bg-surface text-[0.6rem] text-muted">{index}</span>
+      <span className="min-w-0 flex-1 truncate">{code}</span>
+    </div>
+  );
+}

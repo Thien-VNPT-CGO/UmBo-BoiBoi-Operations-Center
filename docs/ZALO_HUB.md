@@ -1,0 +1,216 @@
+# M32 — Quản lý Tổng hợp Zalo
+
+Phân hệ `/zalo-hub` gộp **toàn bộ tài khoản Zalo cá nhân** vào một hộp thư duy nhất để nhân viên
+chat trực tiếp mà không phải đổi tài khoản trên điện thoại hay mở nhiều cửa sổ Zalo Web.
+
+```
+Admin (M10 · IAM)
+  └─ tạo tài khoản nhân viên + gán vai trò
+       ├─ Quản lý kênh Zalo
+       │    ├─ kết nối / gỡ kênh Zalo bằng QR
+       │    ├─ phân công hội thoại cho nhân viên sale
+       │    └─ cấu hình ca làm theo kênh
+       └─ Nhân viên chat Zalo
+            └─ chỉ thấy hội thoại được phân công, trả lời trong hộp thư
+```
+
+## 1. Phạm vi và nguyên tắc dữ liệu
+
+- **Nguồn sự thật:** cầu nối cục bộ `apps/zalo-bridge` (zca-js) giữ tài khoản, hội thoại và tin nhắn.
+- **Web không đăng nhập Zalo, không giữ cookie.** Web chỉ gọi HTTP + SSE tới `127.0.0.1:4321`.
+- **Không dựng dữ liệu mẫu.** Chưa bật cầu nối ⇒ hộp thư trống kèm hướng dẫn; chưa kết nối kênh ⇒
+  nút “Kết nối Zalo”.
+- **Phân công và ca làm** lưu trên trình duyệt hiện tại (`umbo-zalo-config-v1`) vì là cấu hình nội bộ
+  của từng máy quản lý. Tài khoản/hội thoại đệm lại trong `umbo-zalo-cache-v1` để lần mở sau có ngữ cảnh.
+- **M31 và M32 tách biệt:** M31 chỉ dùng webhook Zalo Bot/OA + QR nhóm, không đăng nhập tài khoản cá nhân.
+  M32 mới là nơi kết nối tài khoản Zalo cá nhân, có cảnh báo rủi ro rõ ràng.
+
+## 2. Phân quyền
+
+### Vai trò mới
+
+| Vai trò | Phạm vi | Quyền chính | Ghi chú |
+| --- | --- | --- | --- |
+| **Quản lý kênh Zalo** | Kênh Zalo được giao | `zalo.accounts.connect`, `zalo.channels.manage`, `zalo.shifts.manage`, `zalo.inbox.viewAll`, `zalo.inbox.assign`, `zalo.inbox.reply` | Không có `iam.manage`: không tự tạo tài khoản hệ thống |
+| **Nhân viên chat Zalo** | Hội thoại được phân công | `zalo.inbox.reply` | Không xem hội thoại của người khác |
+
+Admin vẫn giữ toàn quyền (đã có `M32` trong danh sách module và toàn bộ quyền `zalo.*`).
+
+### Ma trận thao tác
+
+| Thao tác | Quyền | Admin | Quản lý kênh | Nhân viên chat |
+| --- | --- | :---: | :---: | :---: |
+| Tạo tài khoản nhân viên | `iam.manage` | ✅ | — | — |
+| Quét QR thêm kênh | `zalo.accounts.connect` | ✅ | ✅ | — |
+| Đặt nhãn, làm mới, đồng bộ, ngắt kênh | `zalo.channels.manage` | ✅ | ✅ | — |
+| Xem mọi hội thoại | `zalo.inbox.viewAll` | ✅ | ✅ | — |
+| Xem hội thoại được giao | `zalo.inbox.reply` | ✅ | ✅ | ✅ |
+| Phân công / bỏ phân công | `zalo.inbox.assign` | ✅ | ✅ | — |
+| Trả lời hội thoại | `zalo.inbox.reply` | ✅ | ✅ | ✅ |
+| Thêm / sửa / xoá ca làm | `zalo.shifts.manage` | ✅ | ✅ | — |
+
+Quyền được cấp trong **M10 · IAM** bằng ma trận tick theo vai trò hoặc quyền riêng của tài khoản.
+Thiếu quyền, thao tác bị chặn kèm toast và ghi audit `permission.denied`.
+
+## 3. Các màn hình
+
+### Hộp thư
+
+- Cột trái: tìm kiếm, lọc theo kênh, danh sách hội thoại (avatar, tin cuối, số chưa đọc, kênh nhận,
+  nhân viên phụ trách).
+- Cột giữa: khung chat theo bố cục Zalo
+  - bong bóng trái/phải, tên người gửi trong nhóm, gộp tin cùng người trong 5 phút;
+  - chia ngày “Hôm nay / Hôm qua / dd/mm/yyyy”;
+  - trích dẫn, ảnh, video, thoại, nhãn dán, tệp, liên kết, vị trí, danh thiếp, thông báo hệ thống;
+  - ô soạn tin Enter để gửi, Shift+Enter xuống dòng, gửi trạng thái đang nhập.
+- Cột phải (desktop): thông tin hội thoại, kênh nhận, phân công, ca trực hiện tại.
+- Nhân viên chat không có `zalo.inbox.viewAll` chỉ thấy hội thoại có assignment thuộc về mình.
+
+### Kênh & tài khoản
+
+- Danh sách kênh kèm trạng thái thật (`CONNECTED`, `DEGRADED`, `EXPIRED`…), số hội thoại, tin chưa đọc.
+- **Thêm kênh:** mở modal QR. Bấm **Tạo mã QR** cho tài khoản thứ nhất rồi **Thêm mã QR** để mở tiếp
+  nhiều mã song song — mỗi mã quét bằng điện thoại đang đăng nhập chính tài khoản đó. Tất cả phiên
+  được đăng nhập và nghe tin **cùng lúc**, sau đó gộp chung vào hộp thư M32.
+- Nhãn nội bộ đặt riêng cho từng mã; mã tự gia hạn khi hết hạn, có nút **Tạo lại** trên từng thẻ.
+- **Làm mới:** nạp bạn bè + nhóm từ Zalo.
+- **Đồng bộ:** xin lịch sử 30 ngày từ điện thoại (cần xác nhận trên máy). Cầu nối cũng **tự đồng bộ
+  30 ngày ngay sau khi quét QR** và 7 ngày định kỳ khi kết nối/khôi phục phiên; tiến trình hiện ngay trên
+  thẻ kênh (đang lấy hội thoại, đang tải tin x/y, chờ xác nhận trên điện thoại) kèm thanh tiến độ và lần
+  đồng bộ gần nhất. Tin cũ hơn nữa dùng nút **Tải thêm tin cũ** trong khung chat.
+- **Ngắt:** dừng listener, xoá phiên và bộ đệm của kênh trên cầu nối. Không ảnh hưởng ứng dụng Zalo.
+- **Tự kết nối lại:** khi socket bị Zalo đóng (đổi thiết bị, mạng chập chờn), cầu nối tự đăng nhập lại
+  bằng cookie đã lưu — 5 lần, giãn 15 giây → 5 phút. Nếu vẫn thất bại, kênh chuyển `EXPIRED` và cần quét QR lại.
+
+### Nhân viên & ca làm
+
+- Danh sách nhân viên, vai trò, số hội thoại đang phụ trách, số ca, trạng thái “Đang trực”.
+- Ca làm gồm: nhân viên, kênh áp dụng (bỏ trống = mọi kênh), thứ trong tuần, giờ bắt đầu/kết thúc,
+  ghi chú, bật/tắt.
+- **Áp dụng ca:** nhân viên chat có ít nhất một ca đang bật cho kênh đó sẽ **chỉ gửi được tin trong ca**;
+  ngoài giờ ô soạn bị khoá kèm nhắc nhở. Nhân viên chưa có ca nào cho kênh thì không bị giới hạn.
+  Ca qua đêm (giờ kết thúc nhỏ hơn giờ bắt đầu) được tính liền mạch sang ngày hôm sau; kết thúc `00:00`
+  nghĩa là hết ngày. Admin/Quản lý kênh có `zalo.inbox.viewAll` không bị chặn bởi ca để còn xử lý khẩn cấp.
+- Chỉ người có `zalo.shifts.manage` mới thêm/sửa/xoá; người khác xem read-only.
+
+### Cầu nối
+
+- Trạng thái, phiên bản, số tài khoản, số listener, lần kiểm tra gần nhất.
+- Đổi địa chỉ cầu nối (khi chạy cổng khác), nút kiểm tra, copy URL.
+- Hướng dẫn `cd apps/zalo-bridge && npm install && npm start`.
+- Cảnh báo bảo mật và liên kết `/health`.
+
+## 4. Cài đặt
+
+### Cầu nối
+
+```bash
+cd apps/zalo-bridge
+npm install
+npm start
+# http://127.0.0.1:4321/health
+```
+
+Chi tiết biến môi trường, API và xử lý sự cố: [`apps/zalo-bridge/README.md`](../apps/zalo-bridge/README.md).
+
+### Web
+
+Mặc định web gọi `http://127.0.0.1:4321`. Nếu cầu nối ở cổng khác:
+
+```bash
+# apps/web/.env.local
+VITE_ZALO_BRIDGE_URL=http://127.0.0.1:4322
+```
+
+Hoặc đổi trực tiếp trong tab **Cầu nối** (lưu vào `localStorage` của trình duyệt).
+
+Nếu cầu nối đặt `ZALO_BRIDGE_TOKEN`, cấu hình thêm `VITE_ZALO_BRIDGE_TOKEN` hoặc
+`localStorage["umbo-zalo-bridge-token"]` rồi tải lại trang.
+
+### Cấp quyền lần đầu
+
+1. Admin vào **M10 · IAM**, tạo tài khoản cho nhân viên (bắt buộc MFA với vai trò nhạy cảm).
+2. Gán vai trò **Quản lý kênh Zalo** hoặc **Nhân viên chat Zalo**.
+3. Quản lý kênh đăng nhập → **M32** → kết nối kênh bằng QR → phân công hội thoại → xếp ca.
+4. Nhân viên chat đăng nhập → chỉ thấy hội thoại được giao.
+
+## 5. Luồng dữ liệu
+
+```
+Zalo (điện thoại/Web) ⇄ zca-js listener ⇄ apps/zalo-bridge
+                                           │ HTTP + SSE (127.0.0.1)
+                                           ▼
+                                  M32 /zalo-hub (React)
+                                           │
+                             localStorage: phân công, ca làm, nhãn kênh
+```
+
+- Tin mới: listener → chuẩn hoá → lưu bộ đệm → SSE `message` → reducer `ZALO_PUSH_MESSAGE` (sắp theo thời gian, giữ 2000 tin/hội thoại).
+- Tin cũ đẩy bù khi listener kết nối lại (`old_messages`) cũng đi qua cùng pipeline và chống trùng theo `msgId`.
+- **Bù lịch sử hội thoại:** khi hội thoại chưa có tin mà nhận tin đầu tiên, cầu nối gọi
+  `listener.requestOldMessages()` một lần; nút **Tải thêm tin cũ** gọi `POST /messages/older` để xin Zalo
+  gửi lùi thêm khi bộ đệm đã hết (không cần xác nhận trên điện thoại).
+- **Đồng bộ từ điện thoại:** ngay sau khi quét QR, cầu nối tự gọi `syncMessages()` cho **30 ngày**
+  gần nhất (`ZALO_FIRST_SYNC_DAYS`); các lần sau lấy bù 7 ngày (`ZALO_AUTO_SYNC_DAYS`) nếu quá 6 giờ.
+  Phát SSE `sync` để web hiện tiến độ; kết quả ghi vào bộ đệm và cập nhật tin cuối. Điện thoại phải mở
+  Zalo và có thể phải bấm xác nhận. Lần thành công gần nhất lưu ở `lastSyncedAt`; lỗi lưu ở `syncError`
+  và tự thử lại (lần đầu ~3 phút, các lần sau 2 giờ).
+- Tin bị thu hồi: SSE `message:removed` → reducer `ZALO_REMOVE_MESSAGE`, đồng thời cập nhật lại tin cuối hội thoại.
+- Gửi tin: web `POST /messages` → zca-js gửi Zalo → trả tin đã chuẩn hoá; SSE cũng phát lại, reducer
+  chống trùng theo `id`.
+- Đã đọc: `POST /messages/read` + reducer `ZALO_MARK_READ`.
+- Đồng bộ lịch sử: `POST /accounts/:id/sync` → chuẩn hoá `syncMessages` → ghi bộ đệm → SSE `conversations`.
+- Khôi phục sau khởi động: `loadSessions()` đọc `.data/sessions/*.json`, `login()` lại và mở listener.
+
+## 6. Mô hình dữ liệu web
+
+| Kiểu | Ý nghĩa |
+| --- | --- |
+| `ZaloAccount` | Tài khoản Zalo: uid, tên, avatar, trạng thái, nhãn nội bộ |
+| `ZaloConversation` | Hội thoại: kênh, threadId, loại user/group, tên, avatar, tin cuối, chưa đọc |
+| `ZaloMessage` | Tin đã chuẩn hoá: loại, văn bản, tệp, người gửi, trích dẫn, thời điểm gốc |
+| `ZaloAssignment` | Ai phụ trách hội thoại, do ai gán, lúc nào |
+| `ZaloShift` | Ca làm: nhân viên, kênh, thứ, giờ, trạng thái |
+| `ZaloBridgeState` | Trạng thái cầu nối, URL, lần thấy cuối, lỗi |
+
+Reducer M32: `ZALO_BRIDGE`, `ZALO_SET_ACCOUNTS`, `ZALO_UPSERT_ACCOUNT`, `ZALO_REMOVE_ACCOUNT`,
+`ZALO_SET_CONVERSATIONS`, `ZALO_UPSERT_CONVERSATION`, `ZALO_SET_MESSAGES`, `ZALO_PUSH_MESSAGE`,
+`ZALO_ASSIGN`, `ZALO_UNASSIGN`, `ZALO_SHIFT_SAVE`, `ZALO_SHIFT_DELETE`, `ZALO_MARK_READ`,
+`ZALO_REMOVE_MESSAGE`.
+Các action phân công/ca làm kiểm tra quyền trong cả store và UI.
+
+## 7. Bảo mật & rủi ro
+
+- Cầu nối bind `127.0.0.1`; CORS chỉ chấp nhận `localhost` / `127.0.0.1` / `[::1]`.
+- Cookie Zalo nằm trong `.data/sessions` trên máy chạy cầu nối, không nằm trong bundle hay localStorage.
+- Không commit `.data/`; sao lưu cẩn thận vì tệp phiên tương đương quyền đăng nhập.
+- zca-js **không phải API chính thức**. Zalo có thể yêu cầu xác minh, cảnh báo hoặc khoá tài khoản.
+  Không dùng để spam, không đăng nhập tài khoản không thuộc quyền quản lý.
+- Không mở cầu nối qua tunnel/Internet. Nếu buộc phải đổi host, đặt `ZALO_BRIDGE_TOKEN` và hiểu rõ
+  phạm vi rò rỉ.
+- Trang web chỉ chặn quyền phía client; triển khai nhiều người dùng thật cần xác thực và phân quyền
+  phía máy chủ (hiện là prototype localStorage).
+
+## 8. Kiểm thử chấp nhận
+
+1. `cd apps/zalo-bridge && npm install && npm start` → `GET /health` trả `ok: true`.
+2. Mở **M32** khi cầu nối tắt → banner “Cầu nối chưa chạy”, không có dữ liệu giả.
+3. Bật cầu nối → **Thêm kênh** → tạo 2 mã QR cùng lúc → quét mỗi mã bằng một điện thoại → cả hai
+   tài khoản xuất hiện `CONNECTED` thành hai kênh riêng; tab Kênh hiển thị đúng.
+4. Gửi tin từ điện thoại khác → hộp thư cập nhật ngay, số chưa đọc tăng.
+5. Mở hội thoại → tin cũ hiển thị đúng thứ tự, ảnh/tệp/trích dẫn đúng loại.
+6. Trả lời trong M32 → tin đến Zalo; Enter gửi, Shift+Enter xuống dòng.
+7. Gán hội thoại cho nhân viên chat → đăng nhập tài khoản đó chỉ thấy hội thoại được giao.
+8. Tài khoản không có `zalo.inbox.reply` → ô soạn bị khoá, có nhắc quyền.
+9. Thêm ca làm → tab Nhân viên hiển thị “Đang trực” đúng khung giờ.
+10. Nhân viên chat có ca cho kênh, thử gửi ngoài giờ → ô soạn khoá, báo “Ngoài ca làm”; trong giờ gửi được.
+11. **Ngắt** kênh → phiên và bộ đệm biến mất, quét lại được.
+12. `npm run build` trong `apps/web` → PASS (TypeScript strict).
+
+## 9. Giới hạn đã biết
+
+- Chưa gửi tệp/ảnh từ web; chỉ gửi văn bản (tệp nhận về vẫn hiển thị).
+- Phân công/ca làm chưa đồng bộ giữa nhiều máy; mỗi trình duyệt giữ bản riêng.
+- Lịch sử phụ thuộc Zalo và thao tác xác nhận trên điện thoại; không phải kho lưu trữ vĩnh viễn.
+- Chưa có thông báo đẩy khi tab đóng; chỉ cập nhật khi trang mở và SSE còn sống.
+- Chưa hỗ trợ nhiều cầu nối/lb; mỗi máy một cầu nối là mô hình hiện tại.

@@ -1,0 +1,14 @@
+{
+  "name": "umbo-haravan-agent",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Agent Playwright điều khiển Haravan Admin cho phân hệ M30 — chỉ tạo phiếu nháp",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "inspect": "node src/inspect-cli.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "^1.49.1"
+  }
+}

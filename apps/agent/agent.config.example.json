@@ -1,0 +1,20 @@
+{
+  "haravanOrigin": "https://umbomilk.myharavan.com",
+  "transferPath": "/admin/inventories/transfers",
+  "channel": "",
+  "headless": false,
+  "slowMoMs": 120,
+  "timeoutMs": 25000,
+  "selectors": {
+    "create": ["Tạo phiếu", "Tạo chuyển kho", "Tạo phiếu chuyển kho", "Thêm phiếu", "Tạo mới"],
+    "source": ["Kho xuất", "Từ kho", "Kho nguồn", "Chi nhánh xuất", "Kho gửi"],
+    "target": ["Kho nhập", "Đến kho", "Kho đích", "Chi nhánh nhập", "Kho nhận"],
+    "addProduct": ["Thêm sản phẩm", "Chọn sản phẩm", "Thêm hàng hóa", "Thêm dòng"],
+    "search": ["Tìm sản phẩm", "Tìm kiếm sản phẩm", "Tìm theo tên", "Tìm kiếm"],
+    "quantity": ["Số lượng", "SL", "Số lượng nhập"],
+    "save": ["Lưu nháp", "Lưu phiếu", "Lưu"],
+    "discard": ["Hủy", "Huỷ", "Đóng", "Quay lại"],
+    "receive": ["Nhận hàng", "Xác nhận nhận hàng", "Nhận kho"],
+    "confirm": ["Đồng ý", "Xác nhận", "OK", "Có"]
+  }
+}

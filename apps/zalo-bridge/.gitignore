@@ -1,0 +1,4 @@
+# Phiên Zalo (cookie/imei) và bộ đệm tin nhắn — tuyệt đối không commit
+.data/
+node_modules/
+*.log

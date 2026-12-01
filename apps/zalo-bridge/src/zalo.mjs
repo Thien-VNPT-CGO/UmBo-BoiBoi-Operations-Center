@@ -1,0 +1,836 @@
+import { Zalo, ThreadType } from "zca-js";
+import {
+  AUTO_SYNC, AUTO_SYNC_CONFIRM_TIMEOUT_MS, AUTO_SYNC_DAYS, AUTO_SYNC_HOURS, AUTO_SYNC_RETRY_HOURS,
+  BACKFILL_ON_MESSAGE, FIRST_SYNC_CONFIRM_TIMEOUT_MS, FIRST_SYNC_DAYS, MAX_SYNC_DAYS,
+  MAX_CONVERSATIONS, USER_AGENT,
+} from "./config.mjs";
+import {
+  normalizeMessage, normalizeSyncedMessage, conversationIdOf, snippetOf,
+} from "./normalize.mjs";
+import * as store from "./store.mjs";
+
+/**
+ * Các giá trị của `LoginQRCallbackEventType` bên trong zca-js.
+ * Đánh số trực tiếp để không phụ thuộc vào việc gói có re-export enum hay không.
+ */
+const QR_EVENT = {
+  GENERATED: 0,
+  EXPIRED: 1,
+  SCANNED: 2,
+  DECLINED: 3,
+  LOGIN_INFO: 4,
+};
+
+const GROUP_BATCH = 40;
+
+/** Trạng thái thiết bị trả về trong quá trình đồng bộ lịch sử (zca-js `SyncDeviceStatus`). */
+const SYNC_DEVICE_STATUS = {
+  1: "Điện thoại đang hoạt động",
+  2: "Điện thoại đang ngủ — đang đánh thức",
+  3: "Chờ xác nhận trên điện thoại",
+  4: "Điện thoại đã xác nhận",
+  5: "Điện thoại đã xác nhận",
+  6: "Bị từ chối trên điện thoại",
+  7: "Đã huỷ trên điện thoại",
+  8: "Điện thoại đang bận đồng bộ thiết bị khác",
+  9: "Điện thoại không đủ dung lượng",
+  10: "Điện thoại đã đăng xuất Zalo",
+};
+
+export class ZaloBridge {
+  /**
+   * @param {(type: string, payload: unknown) => void} broadcast
+   */
+  constructor(broadcast) {
+    this.broadcast = broadcast;
+    /** @type {Map<string, {api: any, uid: string, account: any, listener: any}>} */
+    this.clients = new Map();
+    /** @type {Map<string, any>} */
+    this.logins = new Map();
+    /** Tài khoản đang chạy đồng bộ lịch sử (tránh gọi chồng). */
+    this.syncing = new Set();
+    /** Tài khoản đang chờ kết nối lại sau khi socket bị đóng hẳn. */
+    this.reconnects = new Set();
+    /** Hội thoại đã xin Zalo gửi bù tin cũ trong phiên này. */
+    this.backfilled = new Set();
+    this.startedAt = new Date().toISOString();
+    this.lastError = null;
+  }
+
+  /* ---------------- trạng thái ---------------- */
+
+  accounts() {
+    return store.getAccounts().map((account) => {
+      const client = this.clients.get(account.id);
+      const live = Boolean(client?.live);
+      // Giữ nguyên DEGRADED/EXPIRED do listener báo; chỉ hiện CONNECTING khi phiên
+      // đang được thiết lập (trạng thái lưu là CONNECTED nhưng socket chưa sống).
+      let status = account.status ?? "DISCONNECTED";
+      if (live) status = "CONNECTED";
+      else if (client && status === "CONNECTED") status = "CONNECTING";
+      return {
+        ...account,
+        status,
+        // Lỗi cũ lưu bằng tiếng Anh từ zca-js vẫn hiện tiếng Việt trên UI.
+        syncError: account.syncError ? syncErrorText(account.syncError) : account.syncError,
+        online: live,
+      };
+    });
+  }
+
+  health() {
+    const listening = [...this.clients.values()].filter((c) => c.live).length;
+    return {
+      ok: true,
+      version: 1,
+      startedAt: this.startedAt,
+      accounts: this.accounts().length,
+      listening,
+      pendingLogins: [...this.logins.values()].filter((login) => !["CONNECTED", "CANCELLED", "DECLINED", "EXPIRED", "ERROR"].includes(login.status)).length,
+      syncing: this.syncing.size,
+      lastError: this.lastError,
+      storageBytes: store.storageSize(),
+    };
+  }
+
+  /* ---------------- đăng nhập ---------------- */
+
+  /**
+   * Bắt đầu một phiên quét QR. Trả về ngay khi Zalo phát mã QR đầu tiên.
+   * @param {{label?: string}} input
+   */
+  async beginLogin(input = {}) {
+    const loginId = store.newId("login");
+    const state = {
+      id: loginId,
+      label: input.label || "",
+      status: "WAITING_QR",
+      qr: null,
+      scannedName: "",
+      scannedAvatar: "",
+      error: null,
+      createdAt: new Date().toISOString(),
+    };
+    this.logins.set(loginId, state);
+
+    let credentials = null;
+    let resolveQr;
+    const qrReady = new Promise((resolve) => { resolveQr = resolve; });
+
+    const zalo = new Zalo({ logging: process.env.ZALO_DEBUG === "1" });
+    const loginPromise = zalo.loginQR({ userAgent: USER_AGENT, language: "vi" }, (event) => {
+      // Người dùng đã huỷ: bỏ qua mọi sự kiện còn đến từ mã QR cũ.
+      if (state.status === "CANCELLED") return;
+      try {
+        switch (event.type) {
+          case QR_EVENT.GENERATED: {
+            const image = String(event.data?.image ?? "");
+            state.qr = image ? `data:image/png;base64,${image}` : null;
+            state.status = "WAITING_QR";
+            this.broadcast("login", { loginId, status: state.status, qr: state.qr });
+            resolveQr(state.qr);
+            break;
+          }
+          case QR_EVENT.EXPIRED: {
+            state.status = "EXPIRED";
+            this.broadcast("login", { loginId, status: state.status });
+            // Zalo hết hạn mã sau ~100 giây; tự xin mã mới để người dùng quét lại.
+            try { event.actions?.retry?.(); } catch { /* bỏ qua */ }
+            break;
+          }
+          case QR_EVENT.SCANNED: {
+            state.status = "SCANNED";
+            state.scannedName = String(event.data?.display_name ?? "");
+            state.scannedAvatar = String(event.data?.avatar ?? "");
+            this.broadcast("login", {
+              loginId, status: state.status,
+              name: state.scannedName, avatar: state.scannedAvatar,
+            });
+            break;
+          }
+          case QR_EVENT.DECLINED: {
+            state.status = "DECLINED";
+            this.broadcast("login", { loginId, status: state.status });
+            break;
+          }
+          case QR_EVENT.LOGIN_INFO: {
+            credentials = event.data;
+            state.status = "CONNECTING";
+            this.broadcast("login", { loginId, status: state.status });
+            break;
+          }
+          default:
+            break;
+        }
+      } catch (error) {
+        console.error("[zalo-bridge] Lỗi xử lý sự kiện QR:", error);
+      }
+    });
+
+    loginPromise
+      .then(async (api) => {
+        // Phiên đã bị huỷ trước khi Zalo trả thông tin đăng nhập: không lưu, không mở listener.
+        if (state.status === "CANCELLED") return;
+        try {
+          const account = await this.attach(api, credentials, state);
+          state.status = "CONNECTED";
+          state.accountId = account.id;
+          this.broadcast("login", {
+            loginId, status: state.status, accountId: account.id, account,
+          });
+        } catch (error) {
+          state.status = "ERROR";
+          state.error = messageOf(error);
+          this.lastError = state.error;
+          this.broadcast("login", { loginId, status: state.status, error: state.error });
+        }
+      })
+      .catch((error) => {
+        if (state.status === "CANCELLED") return;
+        state.status = "ERROR";
+        state.error = messageOf(error);
+        this.lastError = state.error;
+        console.error("[zalo-bridge] Đăng nhập QR thất bại:", state.error);
+        this.broadcast("login", { loginId, status: state.status, error: state.error });
+      })
+      .finally(() => {
+        // Giữ trạng thái 5 phút để trang web kịp đọc kết quả, sau đó dọn bộ nhớ.
+        setTimeout(() => this.logins.delete(loginId), 5 * 60_000).unref?.();
+      });
+
+    const qr = await Promise.race([
+      qrReady,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("Zalo không trả mã QR sau 25 giây")), 25_000).unref?.()),
+    ]);
+
+    return { loginId, qr, status: state.status };
+  }
+
+  getLogin(loginId) {
+    const state = this.logins.get(loginId);
+    if (!state) return null;
+    return { ...state };
+  }
+
+  cancelLogin(loginId) {
+    const state = this.logins.get(loginId);
+    if (!state) return false;
+    state.status = "CANCELLED";
+    this.broadcast("login", { loginId, status: state.status });
+    return true;
+  }
+
+  /** Đăng nhập lại các phiên đã lưu (cookie trên máy này). */
+  async resumeSessions() {
+    const sessions = store.loadSessions();
+    if (sessions.length === 0) {
+      console.log("[zalo-bridge] Không có phiên Zalo nào đã lưu.");
+      return;
+    }
+    console.log(`[zalo-bridge] Đang khôi phục ${sessions.length} phiên Zalo…`);
+    let successCount = 0;
+    for (const session of sessions) {
+      try {
+        const zalo = new Zalo({ logging: process.env.ZALO_DEBUG === "1" });
+        const api = await zalo.login({
+          imei: session.imei,
+          cookie: session.cookie,
+          userAgent: session.userAgent,
+        });
+        await this.attach(api, session, null);
+        successCount++;
+      } catch (error) {
+        const text = messageOf(error);
+        this.lastError = `Phiên ${session.uid}: ${text}`;
+        console.error("[zalo-bridge] Không khôi phục được phiên", session.uid, text);
+        // Đánh dấu DEGRADED thay vì EXPIRED để autoSyncAll có thể thử lại sau
+        store.updateAccount(session.uid, { status: "DEGRADED", error: text });
+        this.broadcast("account", store.getAccount(session.uid));
+      }
+    }
+    console.log(`[zalo-bridge] Khôi phục xong: ${successCount}/${sessions.length} phiên thành công.`);
+    // Lưu state ngay sau khi khôi phục để không mất dữ liệu nếu crash
+    try { store.flushStore(); } catch { /* bỏ qua */ }
+  }
+
+  /**
+   * Thử đăng nhập lại khi listener bị đóng hẳn (Zalo kick, đổi thiết bị, mạng
+   * chập chờn kéo dài) bằng cookie đã lưu. Thử tối đa 5 lần, giãn dần.
+   */
+  scheduleReconnect(accountId, delayMs = 15_000, attempt = 1) {
+    if (this.reconnects.has(accountId)) return;
+    this.reconnects.add(accountId);
+    setTimeout(async () => {
+      this.reconnects.delete(accountId);
+      // Đã ngắt kênh hoặc đã kết nối lại trong lúc chờ.
+      if (!this.clients.has(accountId)) return;
+      if (this.clients.get(accountId)?.live) return;
+      const session = store.loadSessions().find((item) => String(item.uid) === String(accountId));
+      if (!session) return;
+      try {
+        const zalo = new Zalo({ logging: process.env.ZALO_DEBUG === "1" });
+        const api = await zalo.login({
+          imei: session.imei,
+          cookie: session.cookie,
+          userAgent: session.userAgent,
+        });
+        await this.attach(api, session, null);
+        console.log("[zalo-bridge] Đã kết nối lại", accountId);
+      } catch (error) {
+        const text = messageOf(error);
+        console.warn("[zalo-bridge] Kết nối lại thất bại", accountId, text);
+        store.updateAccount(accountId, { status: "EXPIRED", error: text });
+        this.broadcast("account", store.getAccount(accountId));
+        if (attempt < 5) this.scheduleReconnect(accountId, Math.min(delayMs * 2, 5 * 60_000), attempt + 1);
+      }
+    }, delayMs).unref?.();
+  }
+
+  /** Gắn API đã đăng nhập vào cầu nối, lưu phiên và bắt đầu nghe tin. */
+  async attach(api, credentials, loginState) {
+    const ctx = api.getContext();
+    const uidValue = String(ctx.uid);
+    const existing = store.getAccount(uidValue);
+
+    let profile = null;
+    try {
+      const info = await api.fetchAccountInfo();
+      profile = info?.profile ?? null;
+    } catch {
+      profile = null;
+    }
+
+    const account = {
+      id: uidValue,
+      uid: uidValue,
+      name:
+        profile?.displayName ||
+        profile?.zaloName ||
+        loginState?.scannedName ||
+        credentials?.displayName ||
+        `Zalo ${uidValue.slice(-4)}`,
+      avatar: profile?.avatar || loginState?.scannedAvatar || credentials?.avatar || "",
+      phone: profile?.phoneNumber || "",
+      label: loginState?.label || existing?.label || undefined,
+      status: "CONNECTED",
+      error: null,
+      createdAt: credentials?.createdAt || new Date().toISOString(),
+      lastConnectedAt: new Date().toISOString(),
+    };
+
+    if (credentials?.cookie) {
+      store.saveSession({
+        uid: uidValue,
+        cookie: credentials.cookie,
+        imei: credentials.imei,
+        userAgent: credentials.userAgent || USER_AGENT,
+        displayName: account.name,
+        avatar: account.avatar,
+        phone: account.phone,
+        createdAt: account.createdAt,
+      });
+    }
+
+    store.upsertAccount(account);
+    await this.openClient(api, account);
+    this.broadcast("account", { ...account, online: true });
+    void this.refreshConversations(uidValue).catch((error) => this.report(account, error));
+    // Kéo lịch sử còn thiếu từ điện thoại (nếu bật và chưa đồng bộ gần đây).
+    this.scheduleAutoSync(uidValue);
+    return account;
+  }
+
+  async openClient(api, account) {
+    const previous = this.clients.get(account.id);
+    if (previous?.listener) {
+      try { previous.listener.stop(); } catch { /* bỏ qua */ }
+    }
+
+    const client = { api, uid: account.id, account, listener: api.listener, live: false, cipherReady: false, cipherWaiters: [] };
+    this.clients.set(account.id, client);
+
+    const listener = api.listener;
+    listener.on("cipher_key", () => {
+      client.cipherReady = true;
+      const waiters = client.cipherWaiters.splice(0);
+      for (const resolve of waiters) resolve();
+    });
+    listener.on("connected", () => {
+      client.live = true;
+      store.updateAccount(account.id, { status: "CONNECTED", error: null, lastConnectedAt: new Date().toISOString() });
+      this.broadcast("account", { ...store.getAccount(account.id), online: true });
+      // Kết nối lại sau khi mất mạng: kiểm tra lịch sử còn thiếu để đồng bộ bù.
+      setTimeout(() => this.scheduleAutoSync(account.id), 2_000).unref?.();
+    });
+    listener.on("disconnected", (_code, reason) => {
+      client.live = false;
+      store.updateAccount(account.id, { status: "DEGRADED", error: reason || "Mất kết nối Zalo" });
+      this.broadcast("account", { ...store.getAccount(account.id), online: false });
+    });
+    // `closed` = zca-js đã hết lượt thử lại: phải đăng nhập lại bằng cookie đã lưu.
+    listener.on("closed", (code, reason) => {
+      client.live = false;
+      const text = reason || `Kết nối Zalo đã đóng (mã ${code})`;
+      store.updateAccount(account.id, { status: "DEGRADED", error: text });
+      this.broadcast("account", { ...store.getAccount(account.id), online: false });
+      console.warn("[zalo-bridge] Listener đóng", account.id, code, text);
+      if (code !== 1000) this.scheduleReconnect(account.id);
+    });
+    listener.on("error", (error) => {
+      this.lastError = messageOf(error);
+      console.error("[zalo-bridge] Lỗi socket", account.id, this.lastError);
+    });
+    listener.on("message", (message) => {
+      try { this.onMessage(account, message); } catch (error) { this.report(account, error); }
+    });
+    // Khi listener kết nối lại, Zalo đẩy bù các tin cũ; thêm vào bộ đệm để không mất mạch hội thoại.
+    listener.on("old_messages", (messages) => {
+      for (const message of messages ?? []) {
+        try { this.onMessage(account, message, { fromOld: true }); } catch (error) { this.report(account, error); }
+      }
+    });
+    // Tin bị thu hồi: xoá khỏi bộ đệm và báo web gỡ bong bóng.
+    listener.on("undo", (undo) => {
+      try {
+        const threadId = String(undo.threadId ?? "");
+        if (!threadId) return;
+        const conversationId = conversationIdOf(account.id, threadId);
+        // `msgId` có thể là chuỗi hoặc số tuỳ phiên bản Zalo; `globalMsgId` là phương án dự phòng.
+        const msgId = String(undo.data?.msgId ?? undo.data?.content?.globalMsgId ?? "");
+        if (!msgId || !store.deleteMessage(conversationId, msgId)) return;
+        this.broadcast("message:removed", { conversationId, msgId });
+        // Sau khi gỡ, cập nhật lại tin cuối để danh sách hội thoại không trỏ vào tin đã thu hồi.
+        const remaining = store.getMessages(conversationId, 1);
+        const last = remaining[remaining.length - 1];
+        if (last) {
+          const conversation = store.touchConversation({
+            accountId: account.id,
+            threadId,
+            threadType: undo.isGroup ? "group" : "user",
+            message: last,
+          });
+          if (conversation) this.broadcast("conversation", conversation);
+        }
+      } catch (error) { this.report(account, error); }
+    });
+
+    try {
+      listener.start({ retryOnClose: true });
+    } catch (error) {
+      if (!/Already started/i.test(messageOf(error))) throw error;
+    }
+  }
+
+  async logout(accountId) {
+    const client = this.clients.get(accountId);
+    if (client?.listener) {
+      try { client.listener.stop(); } catch { /* bỏ qua */ }
+    }
+    this.clients.delete(accountId);
+    this.syncing.delete(accountId);
+    this.reconnects.delete(accountId);
+    for (const key of [...this.backfilled]) {
+      if (key.startsWith(`${accountId}:`)) this.backfilled.delete(key);
+    }
+    store.removeSession(accountId);
+    store.removeAccountData(accountId);
+    this.broadcast("account:removed", { accountId });
+    return true;
+  }
+
+  /* ---------------- hội thoại & tin nhắn ---------------- */
+
+  async refreshConversations(accountId) {
+    const client = this.clients.get(accountId);
+    if (!client) return store.getConversations(accountId);
+
+    const groups = [];
+    try {
+      const all = await client.api.getAllGroups();
+      const ids = Object.keys(all?.gridVerMap ?? {});
+      for (let i = 0; i < ids.length && groups.length < MAX_CONVERSATIONS; i += GROUP_BATCH) {
+        const batch = ids.slice(i, i + GROUP_BATCH);
+        try {
+          const info = await client.api.getGroupInfo(batch);
+          const map = info?.gridInfoMap ?? {};
+          for (const groupId of batch) {
+            const g = map[groupId];
+            if (!g) continue;
+            groups.push(store.upsertConversation({
+              accountId,
+              threadId: groupId,
+              threadType: "group",
+              name: g.name || groupId,
+              avatar: g.avt || g.fullAvt || "",
+              memberCount: Number(g.totalMember) || 0,
+            }));
+          }
+        } catch (error) {
+          this.report(client.account, error);
+        }
+      }
+    } catch (error) {
+      this.report(client.account, error);
+    }
+
+    let friends = [];
+    try {
+      const list = await client.api.getAllFriends(5000, 1);
+      friends = (Array.isArray(list) ? list : []).slice(0, MAX_CONVERSATIONS).map((friend) =>
+        store.upsertConversation({
+          accountId,
+          threadId: String(friend.userId),
+          threadType: "user",
+          name: friend.displayName || friend.zaloName || String(friend.userId),
+          avatar: friend.avatar || "",
+          memberCount: 0,
+        }),
+      );
+    } catch (error) {
+      this.report(client.account, error);
+    }
+
+    const conversations = store.getConversations(accountId);
+    this.broadcast("conversations", { accountId, conversations });
+    return { groups: groups.length, friends: friends.length, conversations };
+  }
+
+  onMessage(account, message, { fromOld = false } = {}) {
+    const threadType = message.type === ThreadType.Group ? "group" : "user";
+    const threadId = String(message.threadId);
+    const conversationId = conversationIdOf(account.id, threadId);
+    const existing = store.getConversation(conversationId);
+    const normalized = normalizeMessage({
+      account,
+      threadId,
+      threadType,
+      raw: message.data,
+      isSelf: message.isSelf,
+      conversation: existing,
+    });
+
+    // Chống trùng: kiểm tra cả msgId lẫn cliMsgId trước khi thêm
+    const isDuplicate = store.hasMessage(conversationId, normalized.id, normalized.msgId || normalized.cliMsgId);
+    if (isDuplicate) return;
+
+    store.appendMessage(normalized);
+    const conversation = store.touchConversation({
+      accountId: account.id,
+      threadId,
+      threadType,
+      message: normalized,
+    });
+
+    // Luôn phát broadcast kể cả tin cũ (fromOld) để web cập nhật real-time
+    this.broadcast("message", {
+      accountId: account.id,
+      conversationId: conversation.id,
+      message: normalized,
+      conversation,
+      fromOld,
+    });
+
+    // Hội thoại chưa có tin nào trước đó: xin Zalo gửi bù lịch sử gần nhất một lần.
+    if (!fromOld && BACKFILL_ON_MESSAGE) this.backfillThread(account, threadId, threadType, normalized);
+  }
+
+  /**
+   * Xin Zalo gửi các tin cũ hơn của một hội thoại (không cần xác nhận trên điện thoại).
+   * Kết quả về qua sự kiện `old_messages` và được phát tiếp ra web.
+   */
+  backfillThread(account, threadId, threadType, message) {
+    const key = `${account.id}:${threadId}`;
+    if (this.backfilled.has(key)) return;
+    const before = store.getMessages(conversationIdOf(account.id, threadId), 2);
+    if (before.length > 1) return; // đã có lịch sử trong bộ đệm
+    this.backfilled.add(key);
+    const client = this.clients.get(account.id);
+    if (!client?.api?.listener || !client.live) return;
+    const type = threadType === "group" ? ThreadType.Group : ThreadType.User;
+    const lastMsgId = message?.msgId || message?.cliMsgId || null;
+    try {
+      client.api.listener.requestOldMessages(type, lastMsgId);
+    } catch (error) {
+      console.warn("[zalo-bridge] Không xin được tin cũ", account.id, threadId, messageOf(error));
+    }
+  }
+
+  /** Web yêu cầu tải thêm tin cũ hơn nữa cho hội thoại đang mở. */
+  requestOlder({ accountId, threadId, threadType, lastMsgId }) {
+    const client = this.clients.get(accountId);
+    if (!client) throw new Error("Tài khoản Zalo chưa kết nối trên cầu nối.");
+    if (!client.live) throw new Error("Kênh đang mất kết nối, chờ kết nối lại rồi thử.");
+    const type = threadType === "group" ? ThreadType.Group : ThreadType.User;
+    client.api.listener.requestOldMessages(type, lastMsgId || null);
+    return true;
+  }
+
+  async sendText({ accountId, threadId, threadType, text }) {
+    const client = this.clients.get(accountId);
+    if (!client) throw new Error("Tài khoản Zalo chưa kết nối trên cầu nối.");
+    const body = String(text ?? "").trim();
+    if (!body) throw new Error("Nội dung tin nhắn trống.");
+    if (body.length > 8000) throw new Error("Tin nhắn quá dài (tối đa 8000 ký tự).");
+
+    const type = threadType === "group" ? ThreadType.Group : ThreadType.User;
+    const response = await client.api.sendMessage({ msg: body }, threadId, type);
+
+    const ts = Date.now();
+    const conversationId = conversationIdOf(accountId, threadId);
+    const msgId = String(response?.message?.msgId ?? `local-${ts}`);
+    const normalized = {
+      id: `${conversationId}:${msgId}`,
+      conversationId,
+      accountId,
+      threadId,
+      threadType,
+      msgId,
+      cliMsgId: "",
+      at: new Date(ts).toISOString(),
+      ts,
+      kind: "text",
+      text: body,
+      attachments: [],
+      senderId: accountId,
+      senderName: "Bạn",
+      isSelf: true,
+      quote: null,
+      rawType: "webchat",
+    };
+    // Listener có thể đã nhận chính tin này trước khi HTTP trả về; appendMessage giữ bản đầu.
+    const stored = store.appendMessage(normalized);
+    const updated = store.touchConversation({
+      accountId, threadId, threadType, message: stored,
+    });
+    this.broadcast("message", {
+      accountId,
+      conversationId: stored.conversationId,
+      message: stored,
+      conversation: updated,
+    });
+    return stored;
+  }
+
+  async sendTyping({ accountId, threadId, threadType }) {
+    const client = this.clients.get(accountId);
+    if (!client) return false;
+    const type = threadType === "group" ? ThreadType.Group : ThreadType.User;
+    try {
+      await client.api.sendTypingEvent(threadId, type);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  markRead(conversationId) {
+    const conv = store.markRead(conversationId);
+    if (conv) this.broadcast("conversation", conv);
+    return conv;
+  }
+
+  /** Chờ listener nhận khoá mã hoá trước khi gọi syncMessages. */
+  waitForCipher(client, timeoutMs = 20_000) {
+    if (client.cipherReady) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      let timer = null;
+      const done = () => {
+        if (timer) clearTimeout(timer);
+        // Xoá waiter khỏi danh sách để tránh rò rỉ bộ nhớ
+        const idx = client.cipherWaiters.indexOf(done);
+        if (idx >= 0) client.cipherWaiters.splice(idx, 1);
+        if (client.cipherReady) resolve();
+        else reject(new Error("Hết thời gian chờ khoá mã hoá từ Zalo"));
+      };
+      client.cipherWaiters.push(done);
+      timer = setTimeout(done, timeoutMs);
+    });
+  }
+
+  /**
+   * Tự đồng bộ lịch sử từ điện thoại khi vừa đăng nhập/khôi phục phiên.
+   * Bỏ qua nếu lần đồng bộ gần nhất (hoặc lần thử gần nhất) còn trong hạn.
+   */
+  scheduleAutoSync(accountId) {
+    if (!AUTO_SYNC) return;
+    const client = this.clients.get(accountId);
+    if (!client || this.syncing.has(accountId)) return;
+    const account = store.getAccount(accountId);
+    if (!account) return;
+    // Kênh vừa quét QR chưa từng đồng bộ: lấy lùi sâu hơn để có dữ liệu cũ ngay.
+    const first = !account.lastSyncedAt;
+    const lastSuccess = account.lastSyncedAt ? Date.parse(account.lastSyncedAt) : 0;
+    const lastAttempt = account.lastSyncAttemptAt ? Date.parse(account.lastSyncAttemptAt) : 0;
+    if (!first && Date.now() - lastSuccess < AUTO_SYNC_HOURS * 3_600_000) return;
+    // Lần đồng bộ đầu lỗi (điện thoại chưa kịp xác nhận) thì thử lại sớm hơn.
+    const retryHours = first ? Math.min(AUTO_SYNC_RETRY_HOURS, 0.05) : AUTO_SYNC_RETRY_HOURS;
+    if (Date.now() - lastAttempt < retryHours * 3_600_000) return;
+    const days = first ? FIRST_SYNC_DAYS : AUTO_SYNC_DAYS;
+    void (async () => {
+      try {
+        await this.waitForCipher(client, 30_000);
+        if (!this.clients.has(accountId) || this.syncing.has(accountId)) return;
+        if (!client.live) {
+          console.warn("[zalo-bridge] Bỏ qua đồng bộ tự động: kênh chưa kết nối", accountId);
+          return;
+        }
+        await this.syncHistory({ accountId, days, auto: true, first });
+      } catch (error) {
+        const text = messageOf(error);
+        console.warn("[zalo-bridge] Tự đồng bộ chưa hoàn tất:", text);
+        // Ghi lỗi vào account để UI hiển thị, nhưng không đánh dấu EXPIRED
+        store.updateAccount(accountId, { syncError: syncErrorText(text), syncStatus: "error" });
+        this.broadcast("account", { ...store.getAccount(accountId), online: Boolean(client.live) });
+      }
+    })();
+  }
+
+  /** Quét lại các kênh đang kết nối để tự đồng bộ định kỳ (hoặc thử lại sau lỗi). */
+  autoSyncAll() {
+    for (const accountId of this.clients.keys()) {
+      try { this.scheduleAutoSync(accountId); } catch (error) { console.warn("[zalo-bridge] autoSyncAll:", messageOf(error)); }
+    }
+  }
+
+  /**
+   * Đồng bộ lịch sử từ điện thoại (giống "Đồng bộ tin nhắn" của Zalo Web).
+   * Người dùng có thể phải xác nhận trên ứng dụng Zalo; tiến trình phát qua SSE `sync`.
+   */
+  async syncHistory({ accountId, days = 14, auto = false, first = false }) {
+    const client = this.clients.get(accountId);
+    if (!client) throw new Error("Tài khoản Zalo chưa kết nối trên cầu nối.");
+    if (this.syncing.has(accountId)) throw new Error("Tài khoản này đang đồng bộ, chờ xong rồi thử lại.");
+    this.syncing.add(accountId);
+
+    const span = Math.max(1, Math.min(Number(days) || 14, MAX_SYNC_DAYS));
+    const from = Date.now() - span * 86_400_000;
+    const startedAt = new Date().toISOString();
+    const patch = (value) => {
+      store.updateAccount(accountId, value);
+      const account = store.getAccount(accountId);
+      if (account) this.broadcast("account", { ...account, online: Boolean(client.live) });
+    };
+
+    patch({ syncStatus: "running", syncError: null, syncDays: span, lastSyncAttemptAt: startedAt });
+    this.broadcast("sync", { accountId, phase: "start", days: span, auto, first, at: startedAt });
+
+    try {
+      const result = await client.api.syncMessages({
+        from,
+        messages: true,
+        deviceName: "UmBoMilk · Zalo Hub",
+        confirmTimeout: auto
+          ? (first ? FIRST_SYNC_CONFIRM_TIMEOUT_MS : AUTO_SYNC_CONFIRM_TIMEOUT_MS)
+          : Math.max(120_000, FIRST_SYNC_CONFIRM_TIMEOUT_MS),
+        batchTimeout: 30_000,
+        onProgress: (progress) => {
+          const payload = { accountId, phase: "progress", days: span, auto, first, ...progress };
+          if (progress?.type === "device_status") {
+            payload.label = SYNC_DEVICE_STATUS[progress.status] ?? `Trạng thái thiết bị ${progress.status}`;
+          }
+          this.broadcast("sync", payload);
+        },
+      });
+
+      let count = 0;
+      for (const synced of result?.conversations ?? []) {
+        if (!synced.threadId) continue;
+        const threadId = String(synced.threadId);
+        const threadType = synced.type === ThreadType.Group ? "group" : "user";
+        const convId = conversationIdOf(accountId, threadId);
+        const existing = store.getConversation(convId);
+        const conversation = store.upsertConversation({
+          accountId,
+          threadId,
+          threadType,
+          name: existing?.name || threadId,
+          avatar: existing?.avatar || "",
+          memberCount: existing?.memberCount || 0,
+        });
+        for (const raw of synced.messages ?? []) {
+          const normalized = normalizeSyncedMessage({
+            account: client.account,
+            threadId,
+            threadType,
+            raw,
+            conversation: store.getConversation(convId),
+          });
+          if (store.hasMessage(normalized.conversationId, normalized.id, normalized.msgId || normalized.cliMsgId)) continue;
+          store.appendMessage(normalized);
+          count += 1;
+          // Phát từng tin nhắn qua SSE để web cập nhật real-time trong lúc đồng bộ
+          this.broadcast("message", {
+            accountId,
+            conversationId: normalized.conversationId,
+            message: normalized,
+            conversation,
+            fromSync: true,
+          });
+        }
+        const list = store.getMessages(convId, 1);
+        const last = list[list.length - 1];
+        if (last) {
+          const conv = store.getConversation(convId);
+          const preview = snippetOf(last.kind, last.text, last.attachments);
+          const updatedConv = store.upsertConversation({
+            ...conv,
+            lastMessageAt: last.ts,
+            lastPreview: last.isSelf ? `Bạn: ${preview}` : preview,
+            lastSender: last.senderName,
+          });
+          this.broadcast("conversation", updatedConv);
+        }
+      }
+
+      const conversations = store.getConversations(accountId);
+      const lastSyncedAt = new Date().toISOString();
+      patch({ syncStatus: "idle", syncError: null, lastSyncedAt, lastSyncCount: count });
+      this.broadcast("sync", {
+        accountId, phase: "done", days: span, auto,
+        messages: count, conversations: conversations.length,
+        errors: result?.errors?.length ?? 0, at: lastSyncedAt,
+      });
+      this.broadcast("conversations", { accountId, conversations });
+      return { messages: count, conversations: conversations.length, errors: result?.errors ?? [] };
+    } catch (error) {
+      const text = syncErrorText(messageOf(error));
+      patch({ syncStatus: "error", syncError: text });
+      this.broadcast("sync", { accountId, phase: "error", days: span, auto, error: text });
+      throw error;
+    } finally {
+      this.syncing.delete(accountId);
+    }
+  }
+
+  report(account, error) {
+    const text = messageOf(error);
+    this.lastError = text;
+    console.error("[zalo-bridge]", account?.id ?? "", text);
+    if (account?.id) this.broadcast("account", { ...store.getAccount(account.id), online: false, error: text });
+  }
+}
+
+function messageOf(error) {
+  if (!error) return "Lỗi không xác định";
+  if (typeof error === "string") return error;
+  return error.message || String(error);
+}
+
+/** Dịch các lỗi đồng bộ thường gặp của zca-js sang tiếng Việt để hiện trên UI. */
+function syncErrorText(text) {
+  const value = String(text || "");
+  const rules = [
+    [/did not answer the sync request/i, "Điện thoại không phản hồi yêu cầu đồng bộ — mở Zalo trên điện thoại rồi thử lại."],
+    [/not confirmed on the phone in time/i, "Chưa xác nhận yêu cầu đồng bộ trên điện thoại trong thời gian chờ."],
+    [/rejected on the phone/i, "Yêu cầu đồng bộ đã bị từ chối trên điện thoại."],
+    [/cancelled on the phone/i, "Đồng bộ đã bị huỷ trên điện thoại."],
+    [/phone is busy/i, "Điện thoại đang đồng bộ với thiết bị khác, thử lại sau."],
+    [/not enough storage/i, "Điện thoại không đủ dung lượng để đồng bộ."],
+    [/logged out/i, "Tài khoản đã đăng xuất trên điện thoại."],
+    [/listener is not started|listener not started/i, "Listener Zalo chưa sẵn sàng, thử lại sau vài giây."],
+    [/stopped sending sync data/i, "Điện thoại ngừng gửi dữ liệu đồng bộ — giữ Zalo mở và thử lại."],
+    [/cipher/i, "Chưa nhận được khoá mã hoá từ Zalo, thử lại sau vài giây."],
+  ];
+  for (const [pattern, message] of rules) if (pattern.test(value)) return message;
+  return value;
+}

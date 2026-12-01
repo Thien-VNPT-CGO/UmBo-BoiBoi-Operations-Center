@@ -1,0 +1,31 @@
+# Phụ thuộc & đầu ra
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Biến môi trường — tuyệt đối không commit token
+.env
+.env.*
+!.env.example
+
+# Hệ điều hành / trình soạn thảo
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# Nhật ký
+*.log
+npm-debug.log*
+
+# Công cụ tải tại máy (cloudflared cho tunnel webhook)
+tools/
+
+# Agent Playwright: phiên đăng nhập Haravan + ảnh chụp + cấu hình riêng
+apps/agent/.data/
+apps/agent/agent.config.json
+
+# Cầu nối Zalo cá nhân: cookie/phiên Zalo + bộ đệm tin nhắn — tuyệt đối không commit
+apps/zalo-bridge/.data/

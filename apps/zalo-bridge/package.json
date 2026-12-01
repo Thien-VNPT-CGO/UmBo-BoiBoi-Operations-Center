@@ -1,0 +1,17 @@
+{
+  "name": "umbo-zalo-bridge",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Cầu nối Zalo cá nhân cục bộ cho M32 — chạy trên máy người dùng, web app chỉ đọc/ghi qua HTTP nội bộ",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "check": "node --check src/server.mjs && node --check src/zalo.mjs"
+  },
+  "dependencies": {
+    "zca-js": "^2.4.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

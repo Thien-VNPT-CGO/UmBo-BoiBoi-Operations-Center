@@ -325,7 +325,7 @@ function BrandPanel() {
       />
 
       <div className="relative z-10 flex items-start gap-3">
-        <img src="/umbo-logo.svg" alt="Ụm Bò" className="h-12 w-12 rounded-2xl shadow-[0_12px_26px_-12px_rgba(0,0,0,0.8)]" />
+        <img src="/umbo-logo.png" alt="Ụm Bò" className="h-12 w-12 object-contain drop-shadow-[0_12px_26px_rgba(0,0,0,0.55)]" />
         <div className="min-w-0">
           <p className="font-display text-[0.95rem] font-semibold leading-tight text-white">Ụm Bò · Bối Bối</p>
           <p className="text-[0.62rem] uppercase tracking-[0.16em] text-white/50">Operations Center</p>
@@ -962,7 +962,7 @@ export default function Login() {
 
       <header className="relative z-10 mx-auto flex w-full max-w-[1400px] items-center justify-between gap-3 px-4 py-4 sm:px-6 lg:px-8">
         <div className="flex items-center gap-2.5 lg:invisible">
-          <img src="/umbo-logo.svg" alt="Ụm Bò" className="h-9 w-9 rounded-xl" />
+          <img src="/umbo-logo.png" alt="Ụm Bò" className="h-9 w-9 object-contain" />
           <div>
             <p className="font-display text-[0.82rem] font-semibold leading-tight text-ink">Ụm Bò · Bối Bối</p>
             <p className="text-[0.56rem] uppercase tracking-[0.14em] text-muted">Operations Center</p>
@@ -1075,7 +1075,7 @@ export function ForcePasswordChange() {
 
       <div className="relative z-10 w-full max-w-[520px]">
         <div className="mb-4 flex items-center justify-center gap-2.5">
-          <img src="/umbo-logo.svg" alt="Ụm Bò" className="h-10 w-10 rounded-xl" />
+          <img src="/umbo-logo.png" alt="Ụm Bò" className="h-10 w-10 object-contain" />
           <div>
             <p className="font-display text-[0.9rem] font-semibold leading-tight text-ink">Ụm Bò · Bối Bối</p>
             <p className="text-[0.58rem] uppercase tracking-[0.14em] text-muted">Bảo mật tài khoản</p>
@@ -1134,7 +1134,7 @@ export function AuthSplash() {
     <div className="app-bg grid min-h-screen place-items-center px-4">
       <div className="flex flex-col items-center gap-3">
         <div className="relative">
-          <img src="/umbo-logo.svg" alt="Ụm Bò" className="h-14 w-14 rounded-2xl shadow-[var(--shadow)]" />
+          <img src="/umbo-logo.png" alt="Ụm Bò" className="h-14 w-14 object-contain drop-shadow-[0_10px_24px_rgba(0,0,0,0.35)]" />
           <span className="absolute -inset-2 -z-10 rounded-3xl bg-brand/20 blur-xl" />
         </div>
         <p className="font-display text-sm font-semibold text-ink">Ụm Bò · Bối Bối</p>

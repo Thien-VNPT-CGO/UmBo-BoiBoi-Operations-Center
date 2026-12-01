@@ -46,9 +46,7 @@ function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
     <div className="flex h-full flex-col">
       <div className="flex items-center gap-2.5 px-4 py-4">
         <Link to="/dashboard" onClick={onNavigate} className="flex min-w-0 items-center gap-2.5">
-          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-gradient-to-br from-[var(--brand)] to-[var(--brand-2)] text-sm font-bold text-white shadow-[0_8px_18px_-8px_var(--brand)]">
-            UB
-          </span>
+          <img src="/umbo-logo.png" alt="Ụm Bò · Bối Bối" className="h-9 w-9 shrink-0 object-contain" />
           <span className="min-w-0">
             <span className="block truncate font-display text-[0.9rem] font-semibold leading-tight text-ink">Ụm Bò · Bối Bối</span>
             <span className="block truncate text-[0.63rem] uppercase tracking-[0.12em] text-muted">Trung tâm điều hành</span>
@@ -391,7 +389,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
       <aside className={cn("sticky top-0 hidden h-screen shrink-0 border-r border-line bg-surface/70 backdrop-blur-xl transition-[width] duration-300 lg:block", collapsed ? "w-[76px]" : "w-[252px]")}>
         {collapsed ? (
           <div className="flex h-full flex-col items-center py-4">
-            <Link to="/dashboard" className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-[var(--brand)] to-[var(--brand-2)] text-sm font-bold text-white">UB</Link>
+            <Link to="/dashboard" className="block h-9 w-9 shrink-0" aria-label="Ụm Bò · Bối Bối"><img src="/umbo-logo.png" alt="Ụm Bò · Bối Bối" className="h-9 w-9 object-contain" /></Link>
             <button onClick={() => setCollapsed(false)} className="btn btn-ghost btn-icon btn-sm mt-3" aria-label="Mở rộng thanh bên"><PanelLeftOpen size={16} /></button>
             <div className="mt-4 flex flex-1 flex-col items-center gap-1 overflow-y-auto no-scrollbar">
               {modules.map((m) => {

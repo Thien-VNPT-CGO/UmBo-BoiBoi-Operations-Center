@@ -32,7 +32,7 @@ export const copyrightShort = (): string =>
   `© ${new Date().getFullYear()} ${COMPANY.legalName} · Báo cáo nội bộ`;
 
 /** Logo công ty đặt trong `public/`, dùng cho bản in và trang xem trước. */
-export const LOGO_PATH = "/company-logo.jpg";
+export const LOGO_PATH = "/umbo-logo.png";
 
 /** URL tuyệt đối để cửa sổ in (about:blank) vẫn tải được logo. */
 export function logoUrl(): string {

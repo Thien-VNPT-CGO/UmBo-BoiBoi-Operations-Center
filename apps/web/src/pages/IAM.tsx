@@ -2,13 +2,15 @@ import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
 import {
-  Ban, CheckCircle2, Clock, KeyRound, Lock, MailPlus, RotateCcw, Search,
-  ShieldAlert, ShieldCheck, SlidersHorizontal, UserCog, UserPlus, Users, ScrollText, Info,
+  Ban, Check, CheckCircle2, Clock, Copy, KeyRound, Loader2, Lock, MailPlus, RotateCcw, Search,
+  ShieldAlert, ShieldCheck, SlidersHorizontal, Smartphone, UserCog, UserPlus, Users, ScrollText, Info,
 } from "lucide-react";
 import { PageHeader } from "../components/layout";
 import { Avatar, Card, CardHeader, EmptyState, KpiCard, Modal, StatusBadge, Tabs, ToneChip } from "../components/ui";
 import PermissionEditor from "../components/PermissionEditor";
 import { useApp } from "../store/AppStore";
+import { useAuth } from "../store/AuthStore";
+import { clearAllAuthStorage } from "../lib/auth";
 import {
   PERMISSION_GROUPS, PERMISSION_LABELS, ROLE_DEFS, defaultGrantsForRole, roleDef,
   type RoleName,
@@ -29,6 +31,7 @@ const roleOptions = ROLE_DEFS.map((r) => r.name);
 
 export default function IAM() {
   const { state, dispatch, addToast, currentUser, can, requirePermission } = useApp();
+  const { issueTemporaryPassword, totpStatus, adminResetTotp } = useAuth();
   const manage = can("iam.manage");
 
   const [tab, setTab] = useState<Tab>("accounts");
@@ -37,13 +40,18 @@ export default function IAM() {
   const [createOpen, setCreateOpen] = useState(false);
   const [auditFilter, setAuditFilter] = useState<AuditFilter>("all");
   const [editor, setEditor] = useState<EditorState | null>(null);
+  const [tempCred, setTempCred] = useState<{ user: User; password: string } | null>(null);
+  const [credBusy, setCredBusy] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
   const [form, setForm] = useState<{ name: string; email: string; role: RoleName; scope: string; mfa: boolean; grants?: Grants }>({
     name: "", email: "", role: "Nhân viên hội thoại", scope: roleDef("Nhân viên hội thoại").scope, mfa: true,
   });
 
   const active = state.users.filter((u) => u.status === "ACTIVE");
   const invited = state.users.filter((u) => u.status === "INVITED");
-  const mfaPct = Math.round((state.users.filter((u) => u.mfa).length / Math.max(1, state.users.length)) * 100);
+  const enrolledCount = state.users.filter((u) => totpStatus(u.id).enrolled).length;
+  const mfaPct = Math.round((enrolledCount / Math.max(1, state.users.length)) * 100);
+  const requiredCount = state.users.filter((u) => u.mfa).length;
   const sensitiveRoles = ROLE_DEFS.filter((r) => r.sensitive).length;
 
   const filtered = useMemo(() => {
@@ -71,7 +79,24 @@ export default function IAM() {
 
   const toggleMfa = (u: User) => {
     if (!requirePermission("iam.manage", `Đổi MFA ${u.email}`)) return;
-    dispatch({ type: "UPDATE_USER", id: u.id, patch: { mfa: !u.mfa } });
+    dispatch({ type: "SET_USER_MFA", id: u.id, mfa: !u.mfa });
+  };
+
+  const resetTotp = async (u: User) => {
+    if (!requirePermission("iam.manage", `Đặt lại 2FA ${u.email}`)) return;
+    setCredBusy(u.id);
+    const result = await adminResetTotp(u.id);
+    setCredBusy(null);
+    if (!result.ok) {
+      addToast({ title: "Không đặt lại được 2FA", body: result.error ?? "Thử lại sau.", severity: "P2", route: "/iam" });
+      return;
+    }
+    addToast({
+      title: "Đã đặt lại 2FA",
+      body: `${u.name} sẽ đăng ký lại thiết bị xác thực ở lần đăng nhập tới.`,
+      severity: "P3",
+      route: "/iam",
+    });
   };
 
   const setStatus = (u: User, status: User["status"]) => {
@@ -81,6 +106,28 @@ export default function IAM() {
       return;
     }
     dispatch({ type: "UPDATE_USER", id: u.id, patch: { status, lastLogin: status === "ACTIVE" ? new Date().toISOString() : u.lastLogin } });
+  };
+
+  const issueTempPassword = async (u: User) => {
+    if (!requirePermission("iam.manage", `Cấp mật khẩu tạm ${u.email}`)) return;
+    if (u.id === currentUser.id) {
+      addToast({
+        title: "Dùng “Đổi mật khẩu” trong menu tài khoản",
+        body: "Không cấp mật khẩu tạm cho chính mình. Mở menu tài khoản ở góc phải để đổi mật khẩu đang dùng.",
+        severity: "P2",
+        route: "/iam",
+      });
+      return;
+    }
+    setCredBusy(u.id);
+    const result = await issueTemporaryPassword(u.id);
+    setCredBusy(null);
+    if (!result.ok || !result.password) {
+      addToast({ title: "Không cấp được mật khẩu", body: result.error ?? "Thử lại sau.", severity: "P2", route: "/iam" });
+      return;
+    }
+    setCopied(false);
+    setTempCred({ user: u, password: result.password });
   };
 
   const createAccount = () => {
@@ -178,7 +225,10 @@ export default function IAM() {
         badges={
           <>
             <ToneChip label={`${currentUser.role}`} tone={roleDef(currentUser.role).sensitive ? "warn" : "brand"} dot />
-            <ToneChip label={currentUser.mfa ? "MFA bật" : "MFA tắt"} tone={currentUser.mfa ? "ok" : "danger"} />
+            <ToneChip
+              label={totpStatus(currentUser.id).enrolled ? "2FA đã đăng ký" : currentUser.mfa ? "2FA (demo)" : "2FA tắt"}
+              tone={totpStatus(currentUser.id).enrolled ? "ok" : currentUser.mfa ? "warn" : "danger"}
+            />
             <ToneChip label="Quyền tối thiểu" tone="info" />
           </>
         }
@@ -190,10 +240,11 @@ export default function IAM() {
                 className="btn btn-sm"
                 title="Xoá tài khoản tự cấp và quyền tuỳ chỉnh, quay về tài khoản quản trị gốc"
                 onClick={() => {
-                  if (!window.confirm("Khôi phục tài khoản quản trị gốc? Tài khoản tự cấp và quyền tuỳ chỉnh sẽ bị xoá.")) return;
+                  if (!window.confirm("Khôi phục tài khoản quản trị gốc? Tài khoản tự cấp, quyền tuỳ chỉnh và mật khẩu đã đổi sẽ bị xoá.")) return;
                   localStorage.removeItem("umbo-users-v2");
                   localStorage.removeItem("umbo-role-grants-v1");
                   localStorage.removeItem("umbo-user");
+                  clearAllAuthStorage();
                   window.location.href = "/iam";
                 }}
               >
@@ -233,7 +284,7 @@ export default function IAM() {
 
       <div className="grid grid-cols-2 gap-2.5 md:grid-cols-4">
         <KpiCard index={0} label="Tài khoản" value={String(state.users.length)} sub={`${active.length} hoạt động · ${invited.length} lời mời`} icon={Users} tone="brand" />
-        <KpiCard index={1} label="Tỷ lệ MFA" value={`${mfaPct}%`} sub={`${state.users.filter((u) => u.mfa).length}/${state.users.length} đã bật`} icon={KeyRound} tone={mfaPct === 100 ? "ok" : "warn"} />
+        <KpiCard index={1} label="2FA đã đăng ký" value={`${mfaPct}%`} sub={`${enrolledCount}/${state.users.length} TOTP · ${requiredCount} bắt buộc`} icon={KeyRound} tone={mfaPct === 100 ? "ok" : "warn"} />
         <KpiCard index={2} label="Vai trò nhạy cảm" value={String(sensitiveRoles)} sub={`${ROLE_DEFS.length} vai trò đã cấu hình`} icon={UserCog} tone="violet" />
         <KpiCard index={3} label="Từ chối 24h" value={String(state.audits.filter((a) => a.result === "DENIED").length)} sub="đã ghi nhật ký kiểm toán" icon={Lock} tone="danger" />
       </div>
@@ -316,17 +367,30 @@ export default function IAM() {
                         </td>
                         <td className="text-[0.66rem] text-muted">{u.scope}</td>
                         <td>
-                          <button
-                            onClick={() => toggleMfa(u)}
-                            className={cn(
-                              "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[0.62rem] font-semibold",
-                              u.mfa ? "border-ok/30 bg-ok-soft text-ok" : "border-danger/30 bg-danger-soft text-danger",
-                              !manage && "cursor-not-allowed",
+                          <div className="flex flex-col items-start gap-1">
+                            <button
+                              onClick={() => toggleMfa(u)}
+                              className={cn(
+                                "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[0.62rem] font-semibold",
+                                u.mfa ? "border-ok/30 bg-ok-soft text-ok" : "border-danger/30 bg-danger-soft text-danger",
+                                !manage && "cursor-not-allowed",
+                              )}
+                              title={manage ? "Bật/tắt yêu cầu 2FA khi đăng nhập" : "Cần quyền cấp tài khoản"}
+                            >
+                              <KeyRound size={10} /> {u.mfa ? "Bắt buộc" : "Tắt"}
+                            </button>
+                            {u.mfa && (
+                              totpStatus(u.id).enrolled ? (
+                                <span className="inline-flex items-center gap-1 whitespace-nowrap text-[0.58rem] font-semibold text-ok">
+                                  <ShieldCheck size={9} /> TOTP đã đăng ký
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 whitespace-nowrap text-[0.58rem] font-medium text-warn" title="Chưa đăng ký ứng dụng xác thực — đang dùng mã demo">
+                                  <Smartphone size={9} /> Chưa đăng ký
+                                </span>
+                              )
                             )}
-                            title={manage ? "Bật/tắt MFA" : "Cần quyền cấp tài khoản"}
-                          >
-                            <KeyRound size={10} /> {u.mfa ? "Bật" : "Tắt"}
-                          </button>
+                          </div>
                         </td>
                         <td className="text-[0.64rem] text-muted">{u.lastLogin === "—" ? "—" : timeAgo(u.lastLogin)}</td>
                         <td><StatusBadge value={u.status} /></td>
@@ -339,6 +403,24 @@ export default function IAM() {
                             >
                               <SlidersHorizontal size={11} /> Phân quyền
                             </button>
+                            <button
+                              className="btn btn-sm btn-ghost"
+                              disabled={credBusy === u.id}
+                              onClick={() => void issueTempPassword(u)}
+                              title={self ? "Đổi mật khẩu của bạn trong menu tài khoản" : "Cấp mật khẩu tạm; bắt buộc đổi ở lần đăng nhập kế tiếp"}
+                            >
+                              {credBusy === u.id ? <Loader2 size={11} className="animate-spin" /> : <KeyRound size={11} />} Mật khẩu
+                            </button>
+                            {totpStatus(u.id).enrolled && (
+                              <button
+                                className="btn btn-sm btn-ghost"
+                                disabled={credBusy === u.id}
+                                onClick={() => void resetTotp(u)}
+                                title="Xóa thiết bị 2FA đã đăng ký để người dùng đăng ký lại"
+                              >
+                                <ShieldCheck size={11} /> Reset 2FA
+                              </button>
+                            )}
                             {u.status === "ACTIVE" && !self && (
                               <button className="btn btn-sm btn-ghost text-danger" onClick={() => setStatus(u, "SUSPENDED")}>
                                 <Ban size={11} /> Khóa
@@ -629,6 +711,72 @@ export default function IAM() {
             <button className="btn btn-sm" onClick={openNewGrants}><SlidersHorizontal size={12} /> Tick chọn quyền</button>
           </div>
         </div>
+      </Modal>
+
+      <Modal
+        open={!!tempCred}
+        onClose={() => setTempCred(null)}
+        title="Mật khẩu tạm đã được cấp"
+        subtitle={tempCred ? `${tempCred.user.name} · ${tempCred.user.email}` : ""}
+        footer={
+          <>
+            <button className="btn" onClick={() => setTempCred(null)}>Đóng</button>
+            <button
+              className="btn btn-primary"
+              onClick={() => {
+                if (!tempCred) return;
+                const value = tempCred.password;
+                const fallback = () => {
+                  try {
+                    const area = document.createElement("textarea");
+                    area.value = value;
+                    area.style.position = "fixed";
+                    area.style.opacity = "0";
+                    document.body.appendChild(area);
+                    area.select();
+                    document.execCommand("copy");
+                    document.body.removeChild(area);
+                    setCopied(true);
+                  } catch {
+                    setCopied(false);
+                  }
+                };
+                if (navigator.clipboard?.writeText) {
+                  navigator.clipboard.writeText(value).then(() => setCopied(true)).catch(fallback);
+                } else {
+                  fallback();
+                }
+              }}
+            >
+              {copied ? <Check size={13} /> : <Copy size={13} />} {copied ? "Đã sao chép" : "Sao chép mật khẩu"}
+            </button>
+          </>
+        }
+      >
+        {tempCred && (
+          <div className="space-y-3">
+            <div className="rounded-xl border border-brand/25 bg-brand-soft/60 px-4 py-3 text-center">
+              <p className="text-[0.62rem] font-semibold uppercase tracking-wide text-brand-deep">Mật khẩu tạm · chỉ hiển thị một lần</p>
+              <p className="mt-1.5 font-mono text-lg font-bold tracking-[0.15em] text-ink">{tempCred.password}</p>
+            </div>
+            <div className="flex items-start gap-2 rounded-lg border border-warn/30 bg-warn-soft px-3 py-2 text-[0.68rem] leading-relaxed text-warn">
+              <ShieldAlert size={13} className="mt-0.5 shrink-0" />
+              <p>
+                Gửi mật khẩu cho <strong>{tempCred.user.name}</strong> qua kênh nội bộ. Ở lần đăng nhập kế tiếp,
+                hệ thống bắt buộc đổi sang mật khẩu riêng trước khi vào làm việc.
+              </p>
+            </div>
+            {tempCred.user.status === "INVITED" && (
+              <div className="flex items-start gap-2 rounded-lg border border-info/30 bg-info-soft px-3 py-2 text-[0.68rem] leading-relaxed text-info">
+                <Info size={13} className="mt-0.5 shrink-0" />
+                <p>Tài khoản đang ở trạng thái “Đã mời”. Sau khi giao mật khẩu, bật MFA và bấm “Kích hoạt” để mở đăng nhập.</p>
+              </div>
+            )}
+            <p className="text-[0.64rem] leading-relaxed text-muted">
+              Mật khẩu được băm PBKDF2-SHA256 trước khi lưu, không thể xem lại. Nếu thất lạc, cấp lại mật khẩu tạm mới.
+            </p>
+          </div>
+        )}
       </Modal>
 
       {editor && (

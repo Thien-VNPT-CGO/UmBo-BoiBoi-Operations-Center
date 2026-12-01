@@ -166,7 +166,7 @@ export function Tabs<T extends string>({ tabs, value, onChange, size = "md" }: {
           )}
         >
           {value === t.id && (
-            <motion.span layoutId="tab-pill" className="absolute inset-0 rounded-lg bg-brand" transition={{ type: "spring", stiffness: 420, damping: 34 }} />
+            <span className="absolute inset-0 rounded-lg bg-brand transition-all duration-200" />
           )}
           <span className="relative z-10">{t.label}</span>
           {typeof t.count === "number" && (

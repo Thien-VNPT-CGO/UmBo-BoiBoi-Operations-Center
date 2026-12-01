@@ -4,15 +4,17 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity, BadgeCheck, Bell, BellRing, CheckCheck, ChevronRight, Command as CommandIcon, CornerDownLeft,
   Home, LayoutGrid, Lock, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, Pause, Search, Settings2,
-  ShieldCheck, Sparkles, Sun, UserCheck, X, Zap, ArrowUpRight, CircleDot, Keyboard, Wrench,
+  ShieldCheck, Sparkles, Sun, UserCheck, X, Zap, ArrowUpRight, CircleDot, Keyboard, Wrench, KeyRound,
 } from "lucide-react";
 import { useApp } from "../store/AppStore";
+import { useAuth } from "../store/AuthStore";
 import { groups, modules, moduleByRoute } from "../data/modules";
 import { moduleIcons } from "../lib/icons";
 import { cn, timeAgo, toneStyle, channelLabel } from "../lib/utils";
 import { isWindowActive } from "../lib/maintenance";
 import { Avatar, EnvBadge, SeverityBadge, StatusBadge, ToneChip, Toggle } from "./ui";
 import { MaintenanceBanner } from "./MaintenanceBanner";
+import { SecurityModal } from "./SecurityModal";
 
 /* ------------------------------------------------------------------ */
 /*  Sidebar                                                            */
@@ -338,6 +340,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
     state, dispatch, unread, currentUser, canAccess, haravan, moduleData,
     moduleStateOf, activeFeatureWindows,
   } = useApp();
+  const { session, signOut, totpStatus } = useAuth();
   const loc = useLocation();
   const nav = useNavigate();
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -345,6 +348,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [userOpen, setUserOpen] = useState(false);
+  const [securityOpen, setSecurityOpen] = useState(false);
+  const [securityTab, setSecurityTab] = useState<"password" | "totp">("password");
+  const totp = totpStatus(currentUser.id);
   const userRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -517,8 +523,14 @@ export function Shell({ children }: { children: React.ReactNode }) {
                       <p className="text-[0.8rem] font-semibold text-ink">{currentUser.name}</p>
                       <p className="truncate text-[0.66rem] text-muted">{currentUser.email} · {currentUser.role}</p>
                       <div className="mt-1.5 flex flex-wrap gap-1">
-                        <ToneChip label={currentUser.mfa ? "MFA bật" : "MFA tắt"} tone={currentUser.mfa ? "ok" : "danger"} />
+                        <ToneChip
+                          label={totp.enrolled ? "2FA đã đăng ký" : currentUser.mfa ? "2FA (demo)" : "2FA tắt"}
+                          tone={totp.enrolled ? "ok" : currentUser.mfa ? "warn" : "danger"}
+                        />
                         <ToneChip label={currentUser.scope} tone="info" />
+                        {session && (
+                          <ToneChip label={session.remember ? "Ghi nhớ 7 ngày" : "Phiên 12 giờ"} tone="violet" />
+                        )}
                       </div>
                     </div>
                     <div className="p-1">
@@ -532,6 +544,18 @@ export function Shell({ children }: { children: React.ReactNode }) {
                           <Settings2 size={14} /> Tài khoản & phân quyền
                         </button>
                       )}
+                      <button className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-[0.76rem] text-ink-2 hover:bg-surface-2" onClick={() => { setUserOpen(false); setSecurityTab("password"); setSecurityOpen(true); }}>
+                        <KeyRound size={14} /> Đổi mật khẩu
+                      </button>
+                      <button className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-[0.76rem] text-ink-2 hover:bg-surface-2" onClick={() => { setUserOpen(false); setSecurityTab("totp"); setSecurityOpen(true); }}>
+                        <ShieldCheck size={14} /> Xác thực hai lớp
+                        <span className="ml-auto">
+                          <ToneChip
+                            label={totp.enrolled ? "Đã bật" : currentUser.mfa ? "Demo" : "Tắt"}
+                            tone={totp.enrolled ? "ok" : currentUser.mfa ? "warn" : "danger"}
+                          />
+                        </span>
+                      </button>
                       <button className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-[0.76rem] text-ink-2 hover:bg-surface-2" onClick={() => { setPaletteOpen(true); setUserOpen(false); }}>
                         <Keyboard size={14} /> Phím tắt
                         <span className="ml-auto kbd">Ctrl K</span>
@@ -539,31 +563,21 @@ export function Shell({ children }: { children: React.ReactNode }) {
                     </div>
                     <div className="border-t border-line px-3 py-2">
                       <p className="flex items-center gap-1 text-[0.58rem] font-semibold uppercase tracking-wide text-muted">
-                        <UserCheck size={10} /> Đổi tài khoản
+                        <UserCheck size={10} /> Phiên làm việc
                       </p>
-                      <div className="scroll-thin mt-1 max-h-[168px] space-y-0.5 overflow-y-auto">
-                        {state.users.filter((u) => u.status === "ACTIVE").map((u) => (
-                          <button
-                            key={u.id}
-                            disabled={u.id === currentUser.id}
-                            onClick={() => { dispatch({ type: "SET_CURRENT_USER", id: u.id }); setUserOpen(false); nav("/dashboard"); }}
-                            className={cn(
-                              "flex w-full items-center gap-2 rounded-lg px-1.5 py-1 text-left transition-colors",
-                              u.id === currentUser.id ? "bg-brand-soft/60" : "hover:bg-surface-2",
-                            )}
-                          >
-                            <Avatar name={u.name} size={20} />
-                            <span className="min-w-0 flex-1">
-                              <span className="block truncate text-[0.68rem] font-medium text-ink">{u.name}</span>
-                              <span className="block truncate text-[0.58rem] text-muted">{u.role}</span>
-                            </span>
-                            {u.id === currentUser.id && <CheckCheck size={12} className="shrink-0 text-brand" />}
-                          </button>
-                        ))}
-                      </div>
+                      <p className="mt-1 text-[0.62rem] leading-relaxed text-muted">
+                        Muốn dùng tài khoản khác? Hãy đăng xuất rồi đăng nhập lại — danh tính được xác thực bằng mật khẩu và 2FA.
+                      </p>
                     </div>
                     <div className="border-t border-line p-1">
-                      <button className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-[0.76rem] text-muted hover:bg-surface-2" onClick={() => { dispatch({ type: "TOAST_PUSH", toast: { id: `tst-${Date.now()}`, title: "Phiên làm việc", body: "Bản chạy cục bộ chưa có đăng xuất thật. Tài khoản và quyền chỉ lưu trong trình duyệt.", severity: "P3" } }); setUserOpen(false); }}>
+                      <button
+                        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-[0.76rem] text-muted hover:bg-danger-soft hover:text-danger"
+                        onClick={() => {
+                          dispatch({ type: "SESSION_LOGOUT", actor: currentUser.name });
+                          setUserOpen(false);
+                          signOut();
+                        }}
+                      >
                         <LogOut size={14} /> Đăng xuất
                       </button>
                     </div>
@@ -625,6 +639,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
       </div>
 
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+      <SecurityModal open={securityOpen} initialTab={securityTab} onClose={() => setSecurityOpen(false)} />
     </div>
   );
 }

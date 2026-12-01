@@ -387,8 +387,10 @@ const ACTION_LABELS: Record<string, string> = {
   "queue.lag": "Hàng đợi bị trễ",
   "integration.token_expiry": "Mã truy cập kết nối hết hạn",
   "session.login": "Đăng nhập phiên",
+  "session.logout": "Đăng xuất phiên",
   "iam.user.create": "Cấp tài khoản",
   "iam.user.update": "Cập nhật tài khoản",
+  "iam.user.mfa": "Xác thực hai lớp",
   "iam.role.update": "Cập nhật quyền vai trò",
   "permission.denied": "Từ chối do thiếu quyền",
 };

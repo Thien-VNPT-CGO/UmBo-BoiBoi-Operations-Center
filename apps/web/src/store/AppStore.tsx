@@ -119,8 +119,12 @@ type Action =
   | { type: "HARAVAN_LIVE"; order: Order; customer: Customer; tick: HaravanLiveTick }
   | { type: "SET_LIVE_MODE"; on: boolean }
   | { type: "SET_CURRENT_USER"; id: string }
+  | { type: "SESSION_LOGIN"; id: string }
+  | { type: "SESSION_RESTORE"; id: string }
+  | { type: "SESSION_LOGOUT"; actor: string }
   | { type: "CREATE_USER"; user: User }
   | { type: "UPDATE_USER"; id: string; patch: Partial<User> }
+  | { type: "SET_USER_MFA"; id: string; mfa: boolean; reason?: "enable" | "disable" | "reset" }
   | { type: "SET_ROLE_GRANTS"; role: string; grants: Grants }
   | { type: "PERMISSION_DENIED"; permission: Permission; object: string }
   | { type: "ZALO_BRIDGE"; patch: Partial<ZaloBridgeState> }
@@ -264,10 +268,14 @@ function initialState(): AppState {
   const stored = typeof localStorage !== "undefined" ? localStorage.getItem("umbo-theme") : null;
   const prefersDark = typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches;
   const urlTheme = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("theme") : null;
-  const urlUser = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("user") : null;
-  const storedUser = typeof localStorage !== "undefined" ? localStorage.getItem("umbo-user") : null;
+  // Danh tính do lớp xác thực quyết định; chỉ khôi phục tài khoản đã lưu khi có
+  // phiên hợp lệ, và bỏ qua tham số ?user= để không vượt qua đăng nhập.
+  const hasSession =
+    typeof localStorage !== "undefined" &&
+    (!!localStorage.getItem("umbo-session-v1") || !!sessionStorage.getItem("umbo-session-v1"));
+  const storedUser = hasSession ? localStorage.getItem("umbo-user") : null;
   const users = loadUsers();
-  const requested = urlUser ?? storedUser ?? BOOTSTRAP_ADMIN.id;
+  const requested = storedUser ?? BOOTSTRAP_ADMIN.id;
   const currentUserId = users.some((u) => u.id === requested && u.status === "ACTIVE") ? requested : BOOTSTRAP_ADMIN.id;
   const zaloConfig = loadZaloConfig();
   const zaloCache = loadZaloCache();
@@ -665,6 +673,35 @@ function reducer(state: AppState, action: Action): AppState {
         toasts: toast(state, { title: `Xin chào ${target.name.split(" ").slice(-1)[0]}`, body: `${target.role} · ${target.scope}`, severity: "P3", route: "/dashboard" }),
       };
     }
+    case "SESSION_LOGIN": {
+      const target = state.users.find((u) => u.id === action.id);
+      if (!target) return state;
+      const at = new Date().toISOString();
+      return {
+        ...state,
+        currentUserId: target.id,
+        users: state.users.map((u) => u.id === target.id ? { ...u, lastLogin: at } : u),
+        audits: audit(state, target.name, "session.login", `${target.email} · ${target.role} · xác thực cục bộ`),
+        toasts: toast(state, {
+          title: `Xin chào ${target.name.split(" ").slice(-1)[0]}`,
+          body: `${target.role} · ${target.scope}`,
+          severity: "P3",
+          route: "/dashboard",
+        }),
+      };
+    }
+    case "SESSION_RESTORE": {
+      const target = state.users.find((u) => u.id === action.id);
+      if (!target) return state;
+      return { ...state, currentUserId: target.id };
+    }
+    case "SESSION_LOGOUT": {
+      return {
+        ...state,
+        toasts: [],
+        audits: audit(state, action.actor, "session.logout", "Đăng xuất khỏi phiên làm việc"),
+      };
+    }
     case "CREATE_USER": {
       const actor = currentUserOf(state);
       if (!userGrantsOf(state, actor).permissions.includes("iam.manage")) {
@@ -734,6 +771,47 @@ function reducer(state: AppState, action: Action): AppState {
         }),
         audits: audit(state, actor.name, "iam.user.update", `${target.email} · ${patchLabel(action.patch)}`),
         toasts: toast(state, { title: "Đã cập nhật tài khoản", body: `${target.name}${action.patch.role ? ` → ${action.patch.role}` : ""}${action.patch.status ? ` · ${statusMeta(action.patch.status).label}` : ""}${action.patch.grants ? " · đã lưu quyền chi tiết" : ""}`, severity: "P3", route: "/iam" }),
+      };
+    }
+    case "SET_USER_MFA": {
+      const actor = currentUserOf(state);
+      const target = state.users.find((u) => u.id === action.id);
+      if (!target) return state;
+      const isSelf = actor.id === target.id;
+      const allowed = isSelf || userGrantsOf(state, actor).permissions.includes("iam.manage");
+      if (!allowed) {
+        return {
+          ...state,
+          audits: audit(state, actor.name, "iam.user.mfa", target.email, "DENIED"),
+          toasts: toast(state, { title: "Không đủ quyền", body: "Chỉ quản trị hệ thống hoặc chính chủ tài khoản mới đổi được xác thực hai lớp.", severity: "P2", route: "/iam" }),
+        };
+      }
+      if (!action.mfa && roleDef(target.role).sensitive) {
+        return {
+          ...state,
+          audits: audit(state, actor.name, "iam.user.mfa", `${target.email} · tắt 2FA cho ${target.role}`, "DENIED"),
+          toasts: toast(state, { title: "Bắt buộc giữ 2FA", body: `Vai trò “${target.role}” là nhạy cảm nên không thể tắt xác thực hai lớp.`, severity: "P2", route: "/iam" }),
+        };
+      }
+      const detail = action.reason === "reset" ? "đặt lại thiết bị 2FA" : action.mfa ? "bật 2FA" : "tắt 2FA";
+      return {
+        ...state,
+        users: state.users.map((u) => (u.id === target.id ? { ...u, mfa: action.mfa } : u)),
+        audits: audit(state, actor.name, "iam.user.mfa", `${target.email} · ${detail}`),
+        toasts: toast(state, {
+          title:
+            action.reason === "reset"
+              ? "Đã đặt lại 2FA"
+              : action.mfa
+                ? "Đã bật xác thực hai lớp"
+                : "Đã tắt xác thực hai lớp",
+          body:
+            action.reason === "reset"
+              ? `${target.name} sẽ đăng ký lại thiết bị xác thực ở lần đăng nhập tới.`
+              : `${target.name} · ${target.email}`,
+          severity: action.mfa || action.reason === "reset" ? "P3" : "P2",
+          route: "/iam",
+        }),
       };
     }
     case "SET_ROLE_GRANTS": {

@@ -1,10 +1,12 @@
 import { lazy, Suspense, type ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AppProvider, useApp } from "./store/AppStore";
+import { AuthProvider } from "./store/AuthStore";
 import { Shell } from "./components/layout";
 import { ToastHost } from "./components/ui";
 import { DataGate } from "./components/DataGate";
 import AccessDenied from "./components/AccessDenied";
+import { AuthGate } from "./components/AuthGate";
 
 import Launcher from "./pages/Launcher";
 import Dashboard from "./pages/Dashboard";
@@ -74,30 +76,34 @@ export default function App() {
   return (
     <AppProvider>
       <BrowserRouter>
-        <Shell>
-          <Routes>
-            <Route path="/" element={<Launcher />} />
-            <Route path="/dashboard" element={<Guard code="M01"><Dashboard /></Guard>} />
-            <Route path="/orders" element={<Guard code="M02"><Orders /></Guard>} />
-            <Route path="/shipping" element={<Guard code="M06"><Shipping /></Guard>} />
-            <Route path="/approvals" element={<Guard code="M13"><Approvals /></Guard>} />
-            <Route path="/maintenance" element={<Guard code="M14"><Maintenance /></Guard>} />
-            <Route path="/products" element={<Guard code="M28"><Products /></Guard>} />
-            <Route path="/stock-transfer" element={<Guard code="M30"><StockTransfer /></Guard>} />
-            <Route path="/zalo-transfer" element={<Guard code="M31"><Suspense fallback={<PageLoading />}><ZaloTransfer /></Suspense></Guard>} />
-            <Route path="/zalo-hub" element={<Guard code="M32"><Suspense fallback={<PageLoading />}><ZaloHub /></Suspense></Guard>} />
-            <Route path="/finance" element={<Guard code="M09"><Finance /></Guard>} />
-            <Route path="/integrations" element={<Guard code="M11"><Integrations /></Guard>} />
-            <Route path="/de-an" element={<Guard code="M29"><ProjectCharter /></Guard>} />
-            <Route path="/iam" element={<Guard code="M10"><IAM /></Guard>} />
-            {pending.map((g) => (
-              <Route key={g.path} path={g.path} element={<Guard code={g.code}><PendingModule code={g.code} /></Guard>} />
-            ))}
-            <Route path="/home" element={<Navigate to="/" replace />} />
-            <Route path="*" element={<NotFound />} />
-          </Routes>
-        </Shell>
-        <ToastHost />
+        <AuthProvider>
+          <AuthGate>
+            <Shell>
+              <Routes>
+                <Route path="/" element={<Launcher />} />
+                <Route path="/dashboard" element={<Guard code="M01"><Dashboard /></Guard>} />
+                <Route path="/orders" element={<Guard code="M02"><Orders /></Guard>} />
+                <Route path="/shipping" element={<Guard code="M06"><Shipping /></Guard>} />
+                <Route path="/approvals" element={<Guard code="M13"><Approvals /></Guard>} />
+                <Route path="/maintenance" element={<Guard code="M14"><Maintenance /></Guard>} />
+                <Route path="/products" element={<Guard code="M28"><Products /></Guard>} />
+                <Route path="/stock-transfer" element={<Guard code="M30"><StockTransfer /></Guard>} />
+                <Route path="/zalo-transfer" element={<Guard code="M31"><Suspense fallback={<PageLoading />}><ZaloTransfer /></Suspense></Guard>} />
+                <Route path="/zalo-hub" element={<Guard code="M32"><Suspense fallback={<PageLoading />}><ZaloHub /></Suspense></Guard>} />
+                <Route path="/finance" element={<Guard code="M09"><Finance /></Guard>} />
+                <Route path="/integrations" element={<Guard code="M11"><Integrations /></Guard>} />
+                <Route path="/de-an" element={<Guard code="M29"><ProjectCharter /></Guard>} />
+                <Route path="/iam" element={<Guard code="M10"><IAM /></Guard>} />
+                {pending.map((g) => (
+                  <Route key={g.path} path={g.path} element={<Guard code={g.code}><PendingModule code={g.code} /></Guard>} />
+                ))}
+                <Route path="/home" element={<Navigate to="/" replace />} />
+                <Route path="*" element={<NotFound />} />
+              </Routes>
+            </Shell>
+          </AuthGate>
+          <ToastHost />
+        </AuthProvider>
       </BrowserRouter>
     </AppProvider>
   );

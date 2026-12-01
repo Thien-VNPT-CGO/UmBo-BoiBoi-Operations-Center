@@ -41,6 +41,7 @@ Giữ cửa sổ terminal mở trong lúc dùng. Dừng bằng `Ctrl+C`; cầu n
 | `ZALO_BRIDGE_PORT` | `4321` | Cổng HTTP nội bộ |
 | `ZALO_BRIDGE_HOST` | `127.0.0.1` | Địa chỉ bind; **không** đổi thành `0.0.0.0` trừ khi hiểu rõ rủi ro |
 | `ZALO_BRIDGE_TOKEN` | trống | Nếu đặt, mọi request phải kèm `X-Bridge-Token` (SSE dùng `?token=`) |
+| `ZALO_BRIDGE_ORIGINS` | tên miền web đã triển khai | Danh sách origin HTTPS được phép gọi cầu nối, phân tách bằng dấu phẩy (ngoài localhost) |
 | `ZALO_AUTO_SYNC` | `1` | Tự đồng bộ lịch sử từ điện thoại khi kết nối/khôi phục phiên (`0` để tắt) |
 | `ZALO_AUTO_SYNC_DAYS` | `7` | Số ngày đồng bộ định kỳ cho kênh đã từng đồng bộ (1–365) |
 | `ZALO_FIRST_SYNC_DAYS` | `30` | Lần đồng bộ đầu ngay sau khi quét QR: số ngày lấy lùi (1–3650) |
@@ -139,6 +140,7 @@ Lần đồng bộ đầu lỗi được thử lại sau ~3 phút; các lần sa
 | Hiện tượng | Cách xử lý |
 | --- | --- |
 | Web báo “Cầu nối chưa chạy” | Kiểm tra terminal, mở `http://127.0.0.1:4321/health`, kiểm tra cổng bị chiếm |
+| Web HTTPS báo “Không gọi được cầu nối” dù `/health` vẫn mở được | Trình duyệt chặn trang HTTPS gọi `127.0.0.1`: bấm “Cho phép” khi được hỏi quyền truy cập mạng nội bộ; kiểm tra origin web có trong `ZALO_BRIDGE_ORIGINS` |
 | Không tạo được mã QR | Thử lại, kiểm tra mạng, đổi `ZALO_USER_AGENT`, xem log `ZALO_DEBUG=1` |
 | QR hết hạn | Bấm **Tạo mã mới** trong modal |
 | Phiên hết hạn sau vài ngày | Quét QR lại; Zalo có thể thu hồi phiên bất kỳ lúc nào |

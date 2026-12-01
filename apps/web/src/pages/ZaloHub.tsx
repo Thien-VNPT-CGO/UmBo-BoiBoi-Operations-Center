@@ -734,6 +734,7 @@ export default function ZaloHub() {
               <p className="mt-0.5 text-xs leading-relaxed text-muted">
                 Hộp thư chỉ hiển thị dữ liệu thật từ cầu nối. Mở terminal tại <code className="rounded bg-surface-3 px-1">apps/zalo-bridge</code>,
                 chạy <code className="rounded bg-surface-3 px-1">npm start</code> rồi bấm “Làm mới”. Trang web không đăng nhập Zalo và không lưu cookie.
+                Trình duyệt có thể hỏi quyền truy cập mạng nội bộ — chọn “Cho phép”.
               </p>
               {bridge.error && <p className="mt-1 text-[0.7rem] text-danger">{bridge.error}</p>}
             </div>
@@ -2237,6 +2238,10 @@ function BridgePanel({ url, bridge, onSave, onReload, onOpenLogin }: {
               Giữ cửa sổ terminal mở trong lúc dùng hộp thư. Có thể đổi cổng bằng biến môi trường{" "}
               <code className="rounded bg-surface-3 px-1">ZALO_BRIDGE_PORT</code>, đặt <code className="rounded bg-surface-3 px-1">ZALO_BRIDGE_TOKEN</code>{" "}
               nếu muốn khoá thêm. Không mở cầu nối ra Internet.
+            </p>
+            <p className="text-[0.7rem] leading-relaxed text-muted">
+              Web mở bằng HTTPS nên lần đầu trình duyệt sẽ hỏi quyền truy cập thiết bị trong mạng nội bộ — chọn
+              “Cho phép” để trang đọc được cầu nối ở <code className="rounded bg-surface-3 px-1">127.0.0.1</code>.
             </p>
           </div>
         </Card>

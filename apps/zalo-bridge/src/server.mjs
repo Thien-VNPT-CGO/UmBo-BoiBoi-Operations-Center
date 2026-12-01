@@ -12,7 +12,7 @@ import http from "node:http";
 import fs from "node:fs";
 import { URL } from "node:url";
 import {
-  BRIDGE_VERSION, CORS_ORIGIN, DATA_DIR, HOST, PORT, TOKEN, ensureDirs,
+  BRIDGE_VERSION, DATA_DIR, HOST, PORT, TOKEN, ensureDirs, isOriginAllowed,
 } from "./config.mjs";
 import * as store from "./store.mjs";
 import { ZaloBridge } from "./zalo.mjs";
@@ -38,9 +38,14 @@ const bridge = new ZaloBridge(broadcast);
 
 function cors(req, res) {
   const origin = req.headers.origin || "";
-  if (CORS_ORIGIN.test(origin)) {
+  if (isOriginAllowed(origin)) {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Vary", "Origin");
+    // Chrome/Edge: trang HTTPS công khai gọi 127.0.0.1 phải qua preflight
+    // Private Network Access, thiếu header này trình duyệt chặn request.
+    if (req.headers["access-control-request-private-network"] === "true") {
+      res.setHeader("Access-Control-Allow-Private-Network", "true");
+    }
   }
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Bridge-Token");

@@ -84,6 +84,39 @@ export interface ZaloLoginEvent {
   error?: string;
 }
 
+/** Kiểm tra cầu nối có phản hồi không, kể cả khi trình duyệt chặn đọc CORS. */
+async function probeBridge(baseUrl: string): Promise<boolean> {
+  try {
+    await fetch(`${baseUrl}/health`, { mode: "no-cors", cache: "no-store" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Thông báo lỗi sát nguyên nhân: chưa chạy, bị chặn CORS, hay bị chặn mạng nội bộ. */
+async function offlineError(baseUrl: string): Promise<ZaloBridgeError> {
+  const reachable = await probeBridge(baseUrl);
+  const pageHttps = typeof location !== "undefined" && location.protocol === "https:";
+  const loopback = /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(baseUrl);
+  if (reachable) {
+    return new ZaloBridgeError(
+      `Cầu nối tại ${baseUrl} có phản hồi nhưng trình duyệt chặn đọc dữ liệu (CORS). Dừng cầu nối, cập nhật mã nguồn rồi chạy lại npm start.`,
+      true,
+    );
+  }
+  if (pageHttps && loopback) {
+    return new ZaloBridgeError(
+      `Không gọi được cầu nối tại ${baseUrl}. Trang web chạy HTTPS nên trình duyệt có thể chặn truy cập mạng nội bộ: chạy npm start trong apps/zalo-bridge và bấm “Cho phép” khi trình duyệt hỏi quyền truy cập thiết bị trong mạng nội bộ.`,
+      true,
+    );
+  }
+  return new ZaloBridgeError(
+    `Không gọi được cầu nối Zalo tại ${baseUrl}. Kiểm tra tiến trình apps/zalo-bridge.`,
+    true,
+  );
+}
+
 async function request<T>(path: string, init?: RequestInit, baseUrl = ZALO_BRIDGE_URL): Promise<T> {
   const token = bridgeToken();
   let response: Response;
@@ -92,13 +125,14 @@ async function request<T>(path: string, init?: RequestInit, baseUrl = ZALO_BRIDG
       ...init,
       headers: {
         Accept: "application/json",
-        "Content-Type": "application/json",
+        // Chỉ gửi Content-Type khi có body: GET không cần và tránh preflight thừa.
+        ...(init?.body ? { "Content-Type": "application/json" } : {}),
         ...(token ? { "X-Bridge-Token": token } : {}),
         ...(init?.headers ?? {}),
       },
     });
   } catch {
-    throw new ZaloBridgeError(`Không gọi được cầu nối Zalo tại ${baseUrl}. Kiểm tra tiến trình apps/zalo-bridge.`, true);
+    throw await offlineError(baseUrl);
   }
   const text = await response.text();
   let data: unknown = null;

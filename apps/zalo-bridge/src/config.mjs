@@ -17,6 +17,28 @@ export const TOKEN = process.env.ZALO_BRIDGE_TOKEN || "";
 /** Chỉ cho phép trang chạy trên máy này gọi cầu nối. */
 export const CORS_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
 
+/**
+ * Origin HTTPS của bản web đã triển khai được phép gọi cầu nối cục bộ.
+ *
+ * Trang web trên máy chủ vẫn có thể gọi cầu nối ở `127.0.0.1` của người dùng,
+ * nhưng trình duyệt chỉ cho đọc phản hồi khi cầu nối trả `Access-Control-Allow-Origin`
+ * đúng origin đó. Khai báo thêm bằng `ZALO_BRIDGE_ORIGINS` (phân tách bằng dấu phẩy)
+ * nếu chạy web ở tên miền khác.
+ */
+export const ALLOWED_ORIGINS = new Set(
+  (process.env.ZALO_BRIDGE_ORIGINS || "https://operations-center-umbomilk-boiboi.duckdns.org")
+    .split(",")
+    .map((origin) => origin.trim().replace(/\/+$/, ""))
+    .filter(Boolean),
+);
+
+/** Origin có được phép đọc phản hồi không (localhost luôn được phép). */
+export function isOriginAllowed(origin) {
+  if (!origin) return false;
+  if (CORS_ORIGIN.test(origin)) return true;
+  return ALLOWED_ORIGINS.has(origin.replace(/\/+$/, ""));
+}
+
 /** Số tin nhắn giữ lại cho mỗi hội thoại trong bộ đệm cục bộ. */
 export const MAX_MESSAGES_PER_THREAD = Math.max(100, Math.min(Number(process.env.ZALO_MAX_MESSAGES || 2000) || 2000, 10000));
 

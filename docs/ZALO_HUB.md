@@ -172,18 +172,28 @@ Zalo (điện thoại/Web) ⇄ zca-js listener ⇄ apps/zalo-bridge (VPS)
 - Dự phòng khi SSE bị proxy/mạng chặn: trang M32 tự tải lại tin của hội thoại đang mở mỗi 15 giây (chỉ khi tab đang hiển thị).
 - Tin cũ đẩy bù khi listener kết nối lại (`old_messages`) cũng đi qua cùng pipeline và chống trùng theo `msgId`.
 - **Bù lịch sử hội thoại:** khi hội thoại chưa có tin mà nhận tin đầu tiên, cầu nối gọi
-  `listener.requestOldMessages()` một lần; nút **Tải thêm tin cũ** gọi `POST /messages/backfill`
-  để cầu nối “cuộn ngược” nhiều lô (mỗi lô chờ `old_messages`, tối đa 4 lô/lần bấm).
-- **Tải toàn bộ lịch sử:** cột thông tin hội thoại có nút **Tải toàn bộ lịch sử** → `POST /messages/backfill`
-  với 20 vòng, lưu tối đa `ZALO_MAX_MESSAGES` tin/hội thoại (mặc định **5000**). Đây là cách duy nhất lấy
-  sâu lịch sử vì Zalo không có API trả toàn bộ kho tin một lần — Zalo Web cũng chỉ nhả dần theo từng mốc.
+  `listener.requestOldMessages()` một lần; mở hội thoại còn ít tin thì web tự gọi
+  `POST /messages/backfill` (3 trang) để nạp thêm.
+- **Tải lịch sử sâu (như Zalo Web):** nút **Tải thêm tin cũ** / **Tải toàn bộ lịch sử** →
+  `POST /messages/backfill`. Cầu nối dùng dịch vụ **cloud message** của Zalo
+  (`getCloudMessage(threadId, lastMsgId, { isOld })`) — chính API Zalo Web gọi khi kéo lên —
+  mỗi trang ~50 tin, lặp theo con trỏ `lastMsgId` tới khi `hasMore = 0` hoặc chạm
+  `ZALO_MAX_MESSAGES` tin/hội thoại (mặc định **5000**, tối đa 20000). Nếu dịch vụ cloud không
+  trả (một số hội thoại cũ), tự quay về `requestOldMessages` + sự kiện `old_messages`.
+- **Vì sao trước đây thiếu tin:** Zalo không có API trả toàn bộ kho lịch sử trong một lần; gói
+  `syncMessages` chỉ nhả vùng gần đây và cần điện thoại xác nhận. Bản cũ còn phân loại tin đồng bộ
+  theo `msgType` dạng số (không cùng bảng với Zalo Web) nên nhiều tin bị bỏ trắng. Nay loại tin được
+  suy từ nội dung/`meta.attachs`, và các bản ghi sync rỗng rác được dọn khi khởi động.
 - **Đồng bộ từ điện thoại:** ngay sau khi quét QR, cầu nối tự gọi `syncMessages()` cho **90 ngày**
   gần nhất (`ZALO_FIRST_SYNC_DAYS`); các lần sau lấy bù 7 ngày (`ZALO_AUTO_SYNC_DAYS`) nếu quá 6 giờ.
-  Phát SSE `sync` để web hiện tiến độ; kết quả ghi vào bộ đệm và cập nhật tin cuối. Tin đồng bộ **không**
-  phát từng tin qua SSE (tránh ngập khi có hàng nghìn tin) — web nạp lại hội thoại đang mở khi nhận `sync: done`.
-  Điện thoại phải mở Zalo và có thể phải bấm xác nhận. Lần thành công gần nhất lưu ở `lastSyncedAt`; lỗi lưu ở
-  `syncError` và tự thử lại (lần đầu ~3 phút, các lần sau 2 giờ). Gói đồng bộ nén **zstd**: Node 22.15+ giải nén
-  sẵn, Node cũ hơn cần gói `fzstd` (khai báo trong `apps/zalo-bridge/package.json`).
+  Kênh đã đồng bộ nông từ bản cũ sẽ tự nâng một lần lên mốc sâu (tối đa 1 lần/ngày, đánh dấu
+  `deepSyncedAt` khi thành công). Phát SSE `sync` để web hiện tiến độ; kết quả ghi vào bộ đệm và cập nhật
+  tin cuối. Tin đồng bộ **không** phát từng tin qua SSE (tránh ngập khi có hàng nghìn tin) — web nạp lại
+  hội thoại đang mở khi nhận `sync: done`. Sau khi đồng bộ, cầu nối tra tên người gửi và tên/ảnh hội thoại
+  còn mang tên tạm bằng id. Điện thoại phải mở Zalo và có thể phải bấm xác nhận. Lần thành công gần nhất
+  lưu ở `lastSyncedAt`; lỗi lưu ở `syncError` và tự thử lại (lần đầu ~3 phút, các lần sau 2 giờ). Gói đồng
+  bộ nén **zstd**: Node 22.15+ giải nén sẵn, Node cũ hơn cần gói `fzstd` (khai báo trong
+  `apps/zalo-bridge/package.json`).
 - Tin bị thu hồi: SSE `message:removed` → reducer `ZALO_REMOVE_MESSAGE`, đồng thời cập nhật lại tin cuối hội thoại.
 - Gửi tin: web `POST /messages` → zca-js gửi Zalo → trả tin đã chuẩn hoá; SSE cũng phát lại, reducer
   chống trùng theo `id`.
@@ -246,9 +256,11 @@ Các action phân công/ca làm kiểm tra quyền trong cả store và UI.
 - Tin trả lời (trích dẫn) khi gửi từ web chỉ hiển thị phía web; Zalo nhận nội dung văn bản thuần.
 - Ghim tin và “xoá khỏi máy” lưu trên trình duyệt, chưa đẩy lên Zalo.
 - Phân công/ca làm chưa đồng bộ giữa nhiều máy; mỗi trình duyệt giữ bản riêng.
-- Zalo **không có API trả toàn bộ kho lịch sử**: `syncMessages` chỉ nhả vùng gần đây và cần điện thoại xác nhận;
-  tin cũ sâu hơn phải “cuộn ngược” từng mốc bằng `requestOldMessages`. Vì vậy hội thoại mới mở có thể chỉ vài tin —
-  bấm **Tải toàn bộ lịch sử** trong cột thông tin (hoặc kéo lên tới nút **Tải thêm tin cũ**) để lấy sâu dần.
+- Zalo **không có API trả toàn bộ kho lịch sử trong một lần**: `syncMessages` chỉ nhả vùng gần đây và cần
+  điện thoại xác nhận; tin cũ sâu hơn lấy bằng cách phân trang **cloud message** (`getCloudMessage`) —
+  đúng cách Zalo Web tải khi kéo lên. Vì vậy hội thoại mới mở có thể chỉ vài tin, bấm **Tải toàn bộ lịch sử**
+  trong cột thông tin (hoặc kéo lên tới nút **Tải thêm tin cũ**) để lấy sâu dần tới 5000 tin.
+- Điện thoại đang đăng nhập phải **mở Zalo và online** trong lúc đồng bộ/đồng bộ sâu; Zalo có thể hỏi xác nhận.
 - Bộ đệm giới hạn `ZALO_MAX_MESSAGES` tin/hội thoại (mặc định 5000). Muốn giữ nhiều hơn, đặt biến môi trường
   này khi chạy cầu nối (tối đa 20000) — tệp `.data/state.json` sẽ lớn tương ứng.
 - Chưa có thông báo đẩy khi tab đóng; chỉ cập nhật khi trang mở và SSE còn sống.

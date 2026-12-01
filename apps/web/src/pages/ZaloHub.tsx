@@ -11,7 +11,7 @@ import { useApp } from "../store/AppStore";
 import { cn, fmtTime, initials, timeAgo } from "../lib/utils";
 import {
   bridgeAccounts, bridgeBackfill, bridgeCancelLogin, bridgeConversations, bridgeHealth, bridgeLoginState, bridgeLogout,
-  bridgeMarkRead, bridgeMessages, bridgeOlder, bridgeRecall, bridgeRefresh, bridgeSend, bridgeSendAttachment,
+  bridgeMarkRead, bridgeMessages, bridgeRecall, bridgeRefresh, bridgeSend, bridgeSendAttachment,
   bridgeStartLogin, bridgeSyncHistory,
   bridgeTyping, bridgeEvents, bridgeStateFromError, storeBridgeUrl, storeBridgeToken,
   type ZaloLoginState,
@@ -479,25 +479,27 @@ export default function ZaloHub() {
     if (enough) return;
     if (state.zaloBridge.status !== "online") return;
     const timer = window.setTimeout(async () => {
-      if (!selected || selected.id !== (selected as ZaloConversation).id) return;
-      if (olderAutoRequested.current.has(selected.id)) return;
-      olderAutoRequested.current.add(selected.id);
-      if (!selected) return;
       if (olderAutoRequested.current.has(selected.id)) return;
       olderAutoRequested.current.add(selected.id);
       try {
-        await bridgeOlder({
+        const result = await bridgeBackfill({
           accountId: selected.accountId,
           threadId: selected.threadId,
           threadType: selected.threadType,
-          lastMsgId: messages[0]?.msgId || undefined,
+          rounds: 3,
         }, bridgeUrl);
-        addToast({
-          title: "Đang tải dữ liệu cũ từ Zalo",
-          body: "Tin nhắn cũ sẽ xuất hiện trên khung chat khi điện thoại gửi về. Giữ mở Zalo trên điện thoại để xác nhận nếu được hỏi.",
-          severity: "P3",
-          route: "/zalo-hub",
-        });
+        if (result.loaded > 0) {
+          const target = Math.min(MAX_VIEW_MESSAGES, Math.max(msgLimit, result.total) + MESSAGE_PAGE);
+          setMsgView({ id: selected.id, limit: target });
+          const fresh = await bridgeMessages(selected.accountId, selected.threadId, target, bridgeUrl);
+          dispatch({ type: "ZALO_SET_MESSAGES", conversationId: fresh.conversationId, messages: fresh.messages });
+          addToast({
+            title: `Đã nạp thêm ${result.loaded} tin cũ`,
+            body: "Kéo lên để xem tiếp, hoặc bấm “Tải toàn bộ lịch sử” trong cột thông tin.",
+            severity: "P3",
+            route: "/zalo-hub",
+          });
+        }
       } catch (error) {
         olderAutoRequested.current.delete(selected.id);
         addToast({
@@ -543,7 +545,9 @@ export default function ZaloHub() {
         rounds: 4,
       }, bridgeUrl);
       if (result.loaded > 0) {
-        const fresh = await bridgeMessages(selected.accountId, selected.threadId, Math.max(msgLimit, 300), bridgeUrl);
+        const target = Math.min(MAX_VIEW_MESSAGES, Math.max(msgLimit, result.total) + MESSAGE_PAGE);
+        setMsgView({ id: selected.id, limit: target });
+        const fresh = await bridgeMessages(selected.accountId, selected.threadId, target, bridgeUrl);
         dispatch({ type: "ZALO_SET_MESSAGES", conversationId: fresh.conversationId, messages: fresh.messages });
         addToast({
           title: `Đã tải thêm ${result.loaded} tin cũ`,
@@ -574,34 +578,50 @@ export default function ZaloHub() {
   };
 
   /**
-   * Kéo sâu lịch sử của hội thoại đang mở: mỗi vòng cầu nối xin Zalo một lô tin
-   * cũ hơn mốc cũ nhất, giống thao tác cuộn ngược nhiều lần trong Zalo Web.
+   * Tải sâu toàn bộ lịch sử hội thoại đang mở: gọi cầu nối nhiều đợt, mỗi đợt
+   * cuộn ngược ~50 trang (2.500 tin) tới khi Zalo không còn gì để trả.
+   * Đây là bản tương đương thao tác kéo lên thật lâu trong Zalo Web.
    */
-  const runBackfill = async (rounds = 15) => {
+  const runBackfill = async () => {
     if (!selected || backfillBusy) return;
     setBackfillBusy(true);
     setBackfillNote("Đang xin Zalo gửi tin cũ…");
+    const thread = selected;
+    const deadline = Date.now() + 150_000;
+    let loaded = 0;
+    let total = 0;
+    let passes = 0;
     try {
-      const result = await bridgeBackfill({
-        accountId: selected.accountId,
-        threadId: selected.threadId,
-        threadType: selected.threadType,
-        rounds,
-      }, bridgeUrl);
-      setBackfillNote(`Đã tải ${result.loaded} tin · bộ đệm ${result.total} tin`);
+      // Mỗi đợt 40 trang × ~50 tin = ~2.000 tin; dừng khi hết tin hoặc hết thời gian.
+      for (let pass = 0; pass < 8; pass += 1) {
+        const result = await bridgeBackfill({
+          accountId: thread.accountId,
+          threadId: thread.threadId,
+          threadType: thread.threadType,
+          rounds: 40,
+        }, bridgeUrl);
+        loaded += result.loaded;
+        total = result.total;
+        passes += 1;
+        setBackfillNote(`Đã tải ${loaded} tin · bộ đệm ${total} tin`);
+        if (result.loaded === 0 || Date.now() > deadline) break;
+      }
+      const target = Math.min(MAX_VIEW_MESSAGES, Math.max(msgLimit, total + MESSAGE_PAGE));
+      setMsgView({ id: thread.id, limit: target });
       // Nạp lại toàn bộ cửa sổ tin để thứ tự và nội dung khớp bộ đệm cầu nối.
-      const fresh = await bridgeMessages(selected.accountId, selected.threadId, Math.max(msgLimit, 300), bridgeUrl);
+      const fresh = await bridgeMessages(thread.accountId, thread.threadId, target, bridgeUrl);
       dispatch({ type: "ZALO_SET_MESSAGES", conversationId: fresh.conversationId, messages: fresh.messages });
+      setBackfillNote(`Đã tải ${loaded} tin · bộ đệm ${total} tin · ${passes} đợt`);
       addToast({
-        title: result.loaded > 0 ? `Đã tải thêm ${result.loaded} tin cũ` : "Không còn tin cũ hơn",
-        body: result.loaded > 0
-          ? `Hội thoại này đang giữ ${result.total} tin trên cầu nối.`
+        title: loaded > 0 ? `Đã tải thêm ${loaded} tin cũ` : "Không còn tin cũ hơn",
+        body: loaded > 0
+          ? `Hội thoại này đang giữ ${total} tin trên cầu nối.`
           : "Zalo không trả thêm tin cũ hơn cho hội thoại này (đã chạm mốc lịch sử Zalo cho phép).",
         severity: "P3",
         route: "/zalo-hub",
       });
     } catch (error) {
-      setBackfillNote("");
+      setBackfillNote(loaded > 0 ? `Đã tải ${loaded} tin trước khi lỗi` : "");
       addToast({
         title: "Không tải được lịch sử cũ",
         body: error instanceof Error ? error.message : String(error),
@@ -1491,7 +1511,7 @@ export default function ZaloHub() {
                   <button
                     className="zw-btn is-primary"
                     disabled={backfillBusy}
-                    onClick={() => { void runBackfill(20); }}
+                    onClick={() => { void runBackfill(); }}
                   >
                     {backfillBusy ? <Loader2 size={12} className="animate-spin" /> : <History size={12} />}
                     {backfillBusy ? "Đang tải lịch sử…" : "Tải toàn bộ lịch sử"}
@@ -2054,7 +2074,9 @@ function MessageBubble({ message, compact, threadType, conversationName, actions
                 </div>
               )}
               {!message.text && message.attachments.length === 0 && (
-                <p style={{ fontSize: 12, fontStyle: "italic", color: "var(--zw-muted)" }}>[Tin nhắn {message.rawType || "không hỗ trợ"}]</p>
+                <p style={{ fontSize: 12, fontStyle: "italic", color: "var(--zw-muted)" }}>
+                  {message.rawType?.startsWith("sync:") ? "[Tin nhắn cũ không có nội dung]" : "[Tin nhắn chưa hỗ trợ hiển thị]"}
+                </p>
               )}
             </>
           )}

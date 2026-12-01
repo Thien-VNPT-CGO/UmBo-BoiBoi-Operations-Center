@@ -40,11 +40,22 @@ export function initStore() {
 
   // Sửa dữ liệu cũ: tin không có msgId toàn cục từng bị gộp thành id ":0".
   // Lần đồng bộ kế tiếp sẽ nạp lại các tin này với id đúng (cliMsgId / mốc thời gian).
+  // Đồng thời dọn các tin "sync" rỗng ruột do bản cũ phân loại sai msgType —
+  // chúng chỉ hiện "[Tin nhắn syncN]" và sẽ được đồng bộ lại với nội dung đúng.
+  let dirty = false;
   for (const [key, list] of Object.entries(state.messages)) {
-    if (!Array.isArray(list)) { delete state.messages[key]; continue; }
-    const cleaned = list.filter((m) => m && !String(m.id ?? "").endsWith(":0") && m.msgId !== "0");
-    if (cleaned.length !== list.length) state.messages[key] = cleaned;
+    if (!Array.isArray(list)) { delete state.messages[key]; dirty = true; continue; }
+    const cleaned = list.filter((m) => {
+      if (!m || String(m.id ?? "").endsWith(":0") || m.msgId === "0") return false;
+      const isBrokenSync = String(m.rawType ?? "").startsWith("sync:")
+        && !m.text
+        && (!Array.isArray(m.attachments) || m.attachments.length === 0);
+      return !isBrokenSync;
+    });
+    if (cleaned.length !== list.length) { state.messages[key] = cleaned; dirty = true; }
   }
+  // Ghi lại ngay để lần khởi động sau không phải dọn lại (file cũng nhỏ đi nhiều).
+  if (dirty) scheduleSave();
 
   // Đảm bảo mỗi account đều có trạng thái hợp lệ sau khi khôi phục
   state.accounts = state.accounts.map((a) => ({
@@ -215,6 +226,28 @@ export function oldestMessage(conversationId) {
   return (state.messages[conversationId] ?? [])[0] ?? null;
 }
 
+/**
+ * Điền tên thật cho tin đã đồng bộ (gói sync không kèm tên người gửi).
+ * Chỉ thay các tên tạm "Thành viên xxxx", không đụng tên đã có.
+ */
+export function applySenderNames(accountId, names) {
+  const entries = Object.entries(names ?? {});
+  if (entries.length === 0) return 0;
+  let changed = 0;
+  for (const [conversationId, list] of Object.entries(state.messages)) {
+    if (!conversationId.startsWith(`${accountId}:`)) continue;
+    for (const message of list) {
+      const name = names[message.senderId];
+      if (!name || !message.senderName) continue;
+      if (message.senderName === "Bạn" || !message.senderName.startsWith("Thành viên ")) continue;
+      message.senderName = name;
+      changed += 1;
+    }
+  }
+  if (changed) scheduleSave();
+  return changed;
+}
+
 export function appendMessage(message) {
   const key = message.conversationId;
   const list = state.messages[key] ?? [];
@@ -224,7 +257,7 @@ export function appendMessage(message) {
     if (message.msgId && m.msgId === message.msgId) return true;
     if (message.cliMsgId && m.cliMsgId === message.cliMsgId) return true;
     // Cùng timestamp + cùng người gửi + cùng nội dung = rất có thể là trùng
-    if (message.ts && m.ts === message.ts && m.senderId === message.senderId && m.text === message.text) return true;
+    if (message.text && message.ts && m.ts === message.ts && m.senderId === message.senderId && m.text === message.text) return true;
     return false;
   });
   if (isDup) {
@@ -236,6 +269,34 @@ export function appendMessage(message) {
   state.messages[key] = list;
   scheduleSave();
   return message;
+}
+
+/**
+ * Ghi tin lấy từ nguồn phụ (đồng bộ điện thoại, cloud message), nâng cấp tin cũ
+ * nếu trước đây bị lưu thiếu nội dung. Trả `"added" | "updated" | "skipped"`
+ * để cầu nối đếm đúng số tin mới.
+ */
+export function upsertMessage(message) {
+  const list = state.messages[message.conversationId] ?? [];
+  const index = list.findIndex((m) =>
+    m.id === message.id
+    || (message.msgId && m.msgId === message.msgId)
+    || (message.cliMsgId && m.cliMsgId === message.cliMsgId));
+  if (index < 0) {
+    appendMessage(message);
+    return "added";
+  }
+  const existing = list[index];
+  // Chỉ nâng cấp bản ghi do đồng bộ tạo ra; không đụng tin thật đã đầy đủ.
+  if (!String(existing.rawType ?? "").startsWith("sync:")) return "skipped";
+  const better = (message.text || "").length > (existing.text || "").length
+    || (message.kind !== "unknown" && message.kind !== existing.kind)
+    || (message.attachments?.length ?? 0) > (existing.attachments?.length ?? 0)
+    || (message.quote?.text?.length ?? 0) > (existing.quote?.text?.length ?? 0);
+  if (!better) return "skipped";
+  list[index] = { ...existing, ...message, id: existing.id };
+  scheduleSave();
+  return "updated";
 }
 
 export function appendMessages(messages) {

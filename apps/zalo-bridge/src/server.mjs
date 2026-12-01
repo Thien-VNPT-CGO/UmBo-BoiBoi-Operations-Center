@@ -179,6 +179,48 @@ td{padding:6px 12px;border-bottom:1px solid #eee}</style>
       return;
     }
 
+    /**
+     * Chẩn đoán lịch sử cloud message của một hội thoại (cần token như mọi route khác).
+     * Trả đúng một trang thô để soát loại tin/nội dung khi Zalo đổi định dạng.
+     */
+    if (req.method === "GET" && path === "/debug/cloud-page") {
+      const accountId = url.searchParams.get("accountId");
+      const threadId = String(url.searchParams.get("threadId") ?? "");
+      const cursor = url.searchParams.get("cursor") || undefined;
+      const isOld = Number(url.searchParams.get("isOld") || 0);
+      const limit = Math.max(1, Math.min(Number(url.searchParams.get("limit")) || 5, 50));
+      const client = bridge.clients?.get(accountId);
+      if (!client) return sendJson(res, 400, { ok: false, error: "Tài khoản Zalo chưa kết nối trên cầu nối." });
+      try {
+        const page = await client.api.getCloudMessage(threadId, cursor, { isOld });
+        const msgs = (page?.groupMsgs ?? []).slice(0, limit).map((item) => {
+          const data = item?.data ?? item;
+          return {
+            msgId: data?.msgId,
+            cliMsgId: data?.cliMsgId,
+            msgType: data?.msgType,
+            uidFrom: data?.uidFrom,
+            ts: data?.ts,
+            isSelf: Boolean(item?.isSelf),
+            content: typeof data?.content === "string" ? data.content.slice(0, 300) : data?.content,
+            quote: data?.quote ? data.quote : null,
+            propertyExt: data?.propertyExt ?? null,
+          };
+        });
+        sendJson(res, 200, {
+          ok: true,
+          hasMore: page?.hasMore,
+          isOld: page?.isOld,
+          lastMsgId: page?.lastMsgId,
+          count: (page?.groupMsgs ?? []).length,
+          msgs,
+        });
+      } catch (error) {
+        sendJson(res, 500, { ok: false, error: String(error?.message || error), code: error?.code });
+      }
+      return;
+    }
+
     /* ---------- tài khoản ---------- */
     if (req.method === "GET" && path === "/accounts") {
       sendJson(res, 200, { ok: true, accounts: bridge.accounts() });

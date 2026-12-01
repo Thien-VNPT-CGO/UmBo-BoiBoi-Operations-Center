@@ -78,7 +78,7 @@ export interface AppState {
 type Decision = "APPROVED" | "REJECTED" | "NEED_INFO";
 
 /** Số tin giữ trong bộ nhớ web cho mỗi hội thoại (cầu nối giữ tối đa 2000). */
-const MAX_LOCAL_MESSAGES = 2000;
+const MAX_LOCAL_MESSAGES = 5000;
 
 type Action =
   | { type: "TOGGLE_THEME" }
@@ -917,15 +917,17 @@ function reducer(state: AppState, action: Action): AppState {
     }
     case "ZALO_SET_MESSAGES": {
       const existing = state.zaloMessages[action.conversationId] ?? [];
-      // Dữ liệu từ cầu nối (bridge) được ưu tiên: mới hơn và đầy đủ hơn local cache.
+      // Dữ liệu từ cầu nối là nguồn đúng: thay hẳn cửa sổ tin đang xem.
       const map = new Map<string, ZaloMessage>();
       for (const message of action.messages) map.set(message.id, message);
-      // Giữ lại tin đang gửi (status: "sending") chưa kịp lưu vào bridge,
-      // và các tin local chưa có trong phản hồi từ cầu nối.
+      // Chỉ giữ tin đang gửi (chưa kịp lưu cầu nối) và tin mới hơn lô vừa tải
+      // (sự kiện SSE có thể về sau lúc chụp dữ liệu). Tin cũ rác bị loại bỏ.
+      const newest = action.messages.reduce((max, m) => Math.max(max, Number(m.ts) || 0), 0);
       for (const message of existing) {
-        if (message.status === "sending" || !map.has(message.id)) map.set(message.id, message);
+        if (map.has(message.id)) continue;
+        if (message.status === "sending" || (Number(message.ts) || 0) > newest) map.set(message.id, message);
       }
-      const messages = [...map.values()].sort((a, b) => a.ts - b.ts);
+      const messages = [...map.values()].sort((a, b) => a.ts - b.ts).slice(-MAX_LOCAL_MESSAGES);
       return { ...state, zaloMessages: { ...state.zaloMessages, [action.conversationId]: messages } };
     }
     case "ZALO_PUSH_MESSAGE": {

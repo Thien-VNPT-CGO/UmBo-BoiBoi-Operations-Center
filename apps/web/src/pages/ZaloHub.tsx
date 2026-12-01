@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle, ArrowLeft, CalendarClock, CheckCircle2, ChevronRight, Clock, Copy, Download,
+  AlertTriangle, ArrowLeft, CalendarClock, CheckCircle2, Clock, Copy, Download,
   ExternalLink, FileText, History, Image as ImageIcon, Inbox, Link2, Loader2, LogOut, MapPin, MessageCircleMore,
   Mic, Pencil, Phone, Plus, QrCode, Radio, RefreshCw, Reply, Search, Send, ShieldAlert, Smartphone,
   Smile, Sticker, Trash2, UserCheck, Users, Video, Wifi, WifiOff, X,
@@ -43,6 +43,13 @@ const WEEKDAYS = [
 ];
 
 const TERMINAL_LOGIN = new Set(["CONNECTED", "DECLINED", "CANCELLED", "ERROR", "EXPIRED"]);
+
+/** Bộ lọc nhanh trong danh sách hội thoại (kiểu Zalo Web). */
+const CONV_FILTER_TABS: { id: "all" | "unread" | "assigned"; label: string }[] = [
+  { id: "all", label: "Tất cả" },
+  { id: "unread", label: "Chưa đọc" },
+  { id: "assigned", label: "Phân công" },
+];
 
 /** Số tin tối đa tải mỗi lần xem (bộ đệm cầu nối giữ tối đa 2000 tin/hội thoại). */
 const MESSAGE_PAGE = 150;
@@ -118,6 +125,8 @@ export default function ZaloHub() {
   const [tab, setTab] = useState<Tab>("inbox");
   const [search, setSearch] = useState("");
   const [accountFilter, setAccountFilter] = useState<string>("all");
+  /** Bộ lọc nhanh kiểu Zalo Web: tất cả / chưa đọc / được phân công. */
+  const [convFilter, setConvFilter] = useState<"all" | "unread" | "assigned">("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
@@ -315,20 +324,27 @@ export default function ZaloHub() {
       .sort((a, b) => Number(b.lastMessageAt ?? 0) - Number(a.lastMessageAt ?? 0));
   }, [state.zaloConversations, state.zaloAssignments, accountFilter, canViewAll, currentUser.id, search]);
 
+  /** Danh sách hiển thị sau bộ lọc nhanh (Chưa đọc / Được phân công). */
+  const visibleConversations = useMemo(() => {
+    if (convFilter === "unread") return conversations.filter((c) => Number(c.unread ?? 0) > 0);
+    if (convFilter === "assigned") return conversations.filter((c) => Boolean(state.zaloAssignments[c.id]));
+    return conversations;
+  }, [conversations, convFilter, state.zaloAssignments]);
+
   const selected = useMemo(
     () => state.zaloConversations.find((c) => c.id === selectedId) ?? null,
     [state.zaloConversations, selectedId],
   );
 
   useEffect(() => {
-    if (conversations.length === 0) {
-      if (selectedId) setSelectedId(null);
+    if (visibleConversations.length === 0) {
+      if (selectedId && !state.zaloConversations.some((c) => c.id === selectedId)) setSelectedId(null);
       return;
     }
-    if (!selectedId || !conversations.some((c) => c.id === selectedId)) {
-      setSelectedId(conversations[0].id);
+    if (!selectedId || !visibleConversations.some((c) => c.id === selectedId)) {
+      setSelectedId(visibleConversations[0].id);
     }
-  }, [conversations, selectedId]);
+  }, [visibleConversations, selectedId, state.zaloConversations]);
 
   const messages = selected ? state.zaloMessages[selected.id] ?? [] : [];
   const msgLimit = selected && msgView.id === selected.id ? msgView.limit : MESSAGE_PAGE;
@@ -835,140 +851,159 @@ export default function ZaloHub() {
       )}
 
       {tab === "inbox" && (
-        <div className="grid gap-3 lg:grid-cols-[300px_minmax(0,1fr)] xl:grid-cols-[300px_minmax(0,1fr)_274px]">
+        <div className={cn("zw-app", selected && "zw-with-info")}>
           {/* danh sách hội thoại */}
-          <Card className={cn("flex min-h-[460px] flex-col overflow-hidden p-0", selected && "hidden lg:flex")} style={{ height: "min(74vh, 780px)" }}>
-            <div className="border-b border-line px-3 py-2.5">
-              <div className="relative">
-                <Search size={14} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted" />
+          <div className={cn("zw-sidebar", selected && "is-collapsed")}>
+            <div className="zw-side-head">
+              <div className="zw-search">
+                <Search size={15} className="zw-search-icon" />
                 <input
-                  className="input h-9 pl-8 text-xs"
-                  placeholder="Tìm tên, số điện thoại, nội dung…"
+                  placeholder="Tìm bạn bè, nhóm, tin nhắn…"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                 />
               </div>
-              <div className="mt-2 flex items-center gap-2">
-                <select className="select h-8 flex-1 text-xs" value={accountFilter} onChange={(e) => setAccountFilter(e.target.value)}>
-                  <option value="all">Tất cả kênh ({state.zaloAccounts.length})</option>
-                  {state.zaloAccounts.map((account) => (
-                    <option key={account.id} value={account.id}>{account.label || account.name}</option>
-                  ))}
-                </select>
-                <ToneChip label={`${conversations.length}`} tone="slate" />
+              <div className="zw-filters">
+                {CONV_FILTER_TABS.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={cn("zw-pill", convFilter === item.id && "is-active")}
+                    onClick={() => setConvFilter(item.id)}
+                  >
+                    {item.label}
+                    {item.id === "unread" && unreadTotal > 0 && <span className="zw-pill-badge">{unreadTotal}</span>}
+                  </button>
+                ))}
               </div>
+              <select className="zw-account-select" value={accountFilter} onChange={(e) => setAccountFilter(e.target.value)}>
+                <option value="all">Tất cả kênh ({state.zaloAccounts.length})</option>
+                {state.zaloAccounts.map((account) => (
+                  <option key={account.id} value={account.id}>{account.label || account.name}</option>
+                ))}
+              </select>
             </div>
 
-            <div className="min-h-0 flex-1 overflow-y-auto">
-              {conversations.length === 0 ? (
-                <EmptyState
-                  icon={Inbox}
-                  title={state.zaloAccounts.length ? "Chưa có hội thoại" : "Chưa kết nối kênh Zalo"}
-                  desc={state.zaloAccounts.length
-                    ? (canViewAll ? "Bấm “Làm mới” để nạp lại danh bạ, hoặc chờ tin nhắn mới." : "Bạn chưa được phân công hội thoại nào.")
-                    : "Kết nối tài khoản Zalo cá nhân bằng QR để bắt đầu nhận tin nhắn thật."}
-                  action={state.zaloAccounts.length === 0 && canConnect
-                    ? <button className="btn btn-primary btn-sm" onClick={() => setQrOpen(true)}><QrCode size={13} /> Kết nối Zalo</button>
-                    : undefined}
-                />
-              ) : conversations.map((conversation) => {
+            <div className="zw-conv-list scroll-thin">
+              {visibleConversations.length === 0 ? (
+                <div className="zw-empty flex flex-col items-center justify-center">
+                  <span className="zw-empty-icon"><Inbox size={22} /></span>
+                  <p className="zw-empty-title">
+                    {state.zaloAccounts.length === 0
+                      ? "Chưa kết nối kênh Zalo"
+                      : convFilter !== "all"
+                        ? "Không có hội thoại phù hợp"
+                        : "Chưa có hội thoại"}
+                  </p>
+                  <p className="zw-empty-desc">
+                    {state.zaloAccounts.length === 0
+                      ? "Kết nối tài khoản Zalo cá nhân bằng QR để bắt đầu nhận tin nhắn thật."
+                      : convFilter !== "all"
+                        ? "Chuyển bộ lọc về “Tất cả” để xem toàn bộ hội thoại."
+                        : canViewAll
+                          ? "Bấm “Làm mới” để nạp lại danh bạ, hoặc chờ tin nhắn mới."
+                          : "Bạn chưa được phân công hội thoại nào."}
+                  </p>
+                  {state.zaloAccounts.length === 0 && canConnect && (
+                    <button className="zw-btn is-primary" onClick={() => setQrOpen(true)}>
+                      <QrCode size={13} /> Kết nối Zalo
+                    </button>
+                  )}
+                </div>
+              ) : visibleConversations.map((conversation) => {
                 const account = state.zaloAccounts.find((a) => a.id === conversation.accountId);
                 const assignment = state.zaloAssignments[conversation.id];
                 return (
                   <button
                     key={conversation.id}
+                    type="button"
                     onClick={() => { setSelectedId(conversation.id); setDraft(""); }}
-                    className={cn(
-                      "flex w-full items-start gap-2.5 border-b border-line/70 px-3 py-2.5 text-left transition-colors hover:bg-surface-2",
-                      selected?.id === conversation.id && "bg-brand-soft/60",
-                    )}
+                    className={cn("zw-conv", selected?.id === conversation.id && "is-active")}
                   >
-                    <ConversationAvatar conversation={conversation} />
-                    <span className="min-w-0 flex-1">
-                      <span className="flex items-center gap-1.5">
-                        <span className="truncate text-[0.82rem] font-semibold text-ink">{conversation.name}</span>
-                        {conversation.threadType === "group" && <ToneChip label={`${conversation.memberCount}`} tone="slate" />}
-                        <span className="ml-auto shrink-0 text-[0.62rem] text-muted">{lastSeen(conversation.lastMessageAt)}</span>
+                    <ConversationAvatar conversation={conversation} size={44} />
+                    <span className="zw-conv-main flex flex-col">
+                      <span className="zw-conv-top flex items-center">
+                        <span className="zw-conv-name">{conversation.name}</span>
+                        {conversation.threadType === "group" && <span className="zw-conv-tag">{conversation.memberCount}</span>}
+                        <span className="zw-conv-time">{lastSeen(conversation.lastMessageAt)}</span>
                       </span>
-                      <span className="mt-0.5 flex items-center gap-1">
-                        <span className="min-w-0 flex-1 truncate text-[0.72rem] text-muted">{conversation.lastPreview || "Chưa có tin nhắn"}</span>
-                        {conversation.unread > 0 && (
-                          <span className="grid h-4 min-w-4 shrink-0 place-items-center rounded-full bg-brand px-1 text-[0.6rem] font-semibold text-white">{conversation.unread}</span>
-                        )}
+                      <span className="zw-conv-bottom flex items-center">
+                        <span className="zw-conv-preview">{conversation.lastPreview || "Chưa có tin nhắn"}</span>
+                        {conversation.unread > 0 && <span className="zw-unread">{conversation.unread}</span>}
                       </span>
-                      <span className="mt-1 flex items-center gap-1 text-[0.62rem] text-muted">
-                        <Smartphone size={9} /> <span className="truncate">{account?.label || account?.name || conversation.accountId}</span>
-                        {assignment && <><ChevronRight size={9} /><span className="truncate text-info">{assignment.staffName}</span></>}
+                      <span className="zw-conv-meta flex items-center">
+                        <Smartphone size={9} />
+                        <span>{account?.label || account?.name || conversation.accountId}</span>
+                        {assignment && <span className="zw-conv-assignee">· {assignment.staffName}</span>}
                       </span>
                     </span>
                   </button>
                 );
               })}
             </div>
-          </Card>
+          </div>
 
           {/* khung chat */}
-          <Card className={cn("flex min-h-[520px] flex-col overflow-hidden p-0", !selected && "hidden lg:flex")} style={{ height: "min(74vh, 780px)" }}>
+          <div className={cn("zw-chat", !selected && "is-collapsed")}>
             {!selected ? (
-              <EmptyState
-                icon={MessageCircleMore}
-                title="Chọn một hội thoại"
-                desc="Tin nhắn hiển thị đúng nội dung, thời gian và tệp đính kèm như trên Zalo."
-              />
+              <div className="zw-empty flex flex-col items-center justify-center">
+                <span className="zw-empty-icon"><MessageCircleMore size={24} /></span>
+                <p className="zw-empty-title">Chọn một hội thoại</p>
+                <p className="zw-empty-desc">Tin nhắn hiển thị đúng nội dung, thời gian và tệp đính kèm như trên Zalo.</p>
+              </div>
             ) : (
               <>
-                <div className="flex items-center gap-2.5 border-b border-line bg-surface-2 px-3 py-2.5">
-                  <button className="btn btn-icon btn-sm btn-ghost lg:hidden" onClick={() => setSelectedId(null)}><ArrowLeft size={15} /></button>
-                  <ConversationAvatar conversation={selected} size={36} />
-                  <div className="min-w-0 flex-1">
-                    <p className="flex items-center gap-1.5 truncate text-sm font-semibold text-ink">
-                      {selected.name}
-                      {selected.threadType === "group" && <span className="text-[0.62rem] font-normal text-muted">· {selected.memberCount} thành viên</span>}
-                    </p>
-                    <p className="truncate text-[0.68rem] text-muted">
-                      {state.zaloAccounts.find((a) => a.id === selected.accountId)?.label || state.zaloAccounts.find((a) => a.id === selected.accountId)?.name || "Zalo"}
-                      {selected.threadId && <> · <span className="font-mono">{selected.threadId}</span></>}
+                <div className="zw-chat-head flex items-center">
+                  <button className="zw-icon-btn lg:hidden" onClick={() => setSelectedId(null)} aria-label="Quay lại danh sách">
+                    <ArrowLeft size={17} />
+                  </button>
+                  <ConversationAvatar conversation={selected} size={40} />
+                  <div className="zw-chat-id">
+                    <p className="zw-chat-title">{selected.name}</p>
+                    <p className="zw-chat-sub flex items-center">
+                      <span>
+                        {state.zaloAccounts.find((a) => a.id === selected.accountId)?.label
+                          || state.zaloAccounts.find((a) => a.id === selected.accountId)?.name
+                          || "Zalo"}
+                      </span>
+                      {selected.threadType === "group" && <span>· {selected.memberCount} thành viên</span>}
                     </p>
                   </div>
-                  <AssignmentPill
-                    conversationId={selected.id}
-                    assignment={state.zaloAssignments[selected.id]}
-                    canAssign={canAssign}
-                    onRemove={() => zaloUnassign(selected.id)}
-                  />
-                  {canReply && !onShift && (
-                    <span className="hidden sm:block"><ToneChip label="Ngoài ca" tone="warn" dot /></span>
-                  )}
-                  {canReply && (
-                    <TypingIndicator
-                      typingUserIds={Array.from(typingUsers)}
-                      userNames={userNamesMap}
-                      currentUserId={currentUser.id}
+                  <div className="zw-chat-tools flex items-center">
+                    <AssignmentPill
+                      conversationId={selected.id}
+                      assignment={state.zaloAssignments[selected.id]}
+                      canAssign={canAssign}
+                      onRemove={() => zaloUnassign(selected.id)}
                     />
-                  )}
+                    {canReply && !onShift && (
+                      <span className="zw-status-chip is-warn hidden sm:inline-flex"><Clock size={10} /> Ngoài ca</span>
+                    )}
+                    {canReply && (
+                      <TypingIndicator
+                        typingUserIds={Array.from(typingUsers)}
+                        userNames={userNamesMap}
+                        currentUserId={currentUser.id}
+                      />
+                    )}
+                  </div>
                 </div>
 
-                <div
-                  ref={scrollRef}
-                  className="min-h-0 flex-1 overflow-y-auto px-3 py-3"
-                  style={{ background: "linear-gradient(180deg, var(--surface-2), var(--surface-3))" }}
-                >
+                <div ref={scrollRef} className="zw-thread scroll-thin">
                   {messages.length === 0 ? (
-                    <div className="grid h-full place-items-center">
-                      <div className="max-w-xs text-center">
-                        <MessageCircleMore size={26} className="mx-auto mb-2 text-muted" />
-                        <p className="text-sm font-medium text-ink">Chưa có tin nhắn trong bộ đệm</p>
-                        <p className="mt-1 text-xs text-muted">
-                          Tin mới sẽ xuất hiện ngay khi Zalo gửi tới. Để tải lịch sử cũ, mở tab Kênh &amp; tài khoản và chọn “Đồng bộ 30 ngày”
-                          (cần xác nhận trên điện thoại).
-                        </p>
-                      </div>
+                    <div className="zw-empty flex flex-col items-center justify-center">
+                      <span className="zw-empty-icon"><MessageCircleMore size={24} /></span>
+                      <p className="zw-empty-title">Chưa có tin nhắn trong bộ đệm</p>
+                      <p className="zw-empty-desc">
+                        Tin mới sẽ xuất hiện ngay khi Zalo gửi tới. Để tải lịch sử cũ, mở tab Kênh &amp; tài khoản và chọn “Đồng bộ 30 ngày”
+                        (cần xác nhận trên điện thoại).
+                      </p>
                     </div>
                   ) : (
-                    <div className="space-y-1.5">
+                    <div>
                       {messages.length > 0 && (
                         <div className="mb-2 flex justify-center">
-                          <button className="btn btn-sm bg-surface/90 shadow-sm" onClick={() => { void loadOlder(); }} disabled={olderBusy}>
+                          <button className="zw-btn" onClick={() => { void loadOlder(); }} disabled={olderBusy}>
                             {olderBusy ? <Loader2 size={12} className="animate-spin" /> : <History size={12} />}
                             {olderBusy ? "Đang tải từ Zalo…" : "Tải thêm tin cũ"}
                           </button>
@@ -984,43 +1019,35 @@ export default function ZaloHub() {
                         const viewers = seenBy[message.id] ?? [];
                         const hasSeen = isSelf && viewers.length > 0;
                         return (
-                          <div key={message.id} className="relative">
+                          <div
+                            key={message.id}
+                            className="zw-msg-row"
+                            onContextMenu={(e) => openContextMenu(e, message)}
+                          >
                             {showDay && (
-                              <div className="my-3 flex items-center justify-center">
-                                <span className="rounded-full bg-surface/80 px-2.5 py-0.5 text-[0.62rem] font-medium text-muted shadow-sm">{dayLabel(message.ts)}</span>
-                              </div>
+                              <div className="zw-day"><span>{dayLabel(message.ts)}</span></div>
                             )}
-                            <div
-                              className="rounded-lg p-1 transition-colors hover:bg-surface-2/50"
-                              onContextMenu={(e) => openContextMenu(e, message)}
-                              onClick={() => {
-                                if (!replyTo || replyTo.id !== message.id) {
-                                  // Không mở reply ở đây để tránh xung đột click; dùng menu chuột phải để trả lời.
-                                }
-                              }}
-                            >
-                              <MessageBubble
-                                message={message}
-                                compact={Boolean(sameSender && !showDay)}
-                                threadType={selected.threadType}
-                                conversationName={selected.name}
+                            <MessageBubble
+                              message={message}
+                              compact={Boolean(sameSender && !showDay)}
+                              threadType={selected.threadType}
+                              conversationName={selected.name}
+                            />
+                            <div className="zw-msg-foot flex items-center justify-between">
+                              <MessageReactions
+                                messageId={message.id}
+                                reactions={messageReactions}
+                                currentUserId={currentUser.id}
+                                currentUserName={currentUser.name}
+                                onToggleReaction={handleToggleReaction}
+                                selfCanReact={true}
                               />
-                              <div className="flex items-center justify-between mt-0.5 px-1">
-                                <MessageReactions
-                                  messageId={message.id}
-                                  reactions={messageReactions}
-                                  currentUserId={currentUser.id}
-                                  currentUserName={currentUser.name}
-                                  onToggleReaction={handleToggleReaction}
-                                  selfCanReact={true}
-                                />
-                                {isSelf && status === "read" && hasSeen && (
-                                  <span className="text-[0.55rem] text-brand">✓ Đã xem</span>
-                                )}
-                                {isSelf && status === "sent" && !hasSeen && (
-                                  <span className="text-[0.55rem] text-muted">✓ Đã gửi</span>
-                                )}
-                              </div>
+                              {isSelf && status === "read" && hasSeen && (
+                                <span className="zw-seen">✓ Đã xem</span>
+                              )}
+                              {isSelf && status === "sent" && !hasSeen && (
+                                <span className="zw-seen" style={{ color: "var(--zw-muted)" }}>✓ Đã gửi</span>
+                              )}
                             </div>
                           </div>
                         );
@@ -1029,29 +1056,29 @@ export default function ZaloHub() {
                   )}
                 </div>
 
-                <div className="border-t border-line bg-surface px-2.5 py-2">
+                <div className="zw-composer">
                   {!canReply && (
-                    <p className="mb-1.5 flex items-center gap-1 text-[0.68rem] text-warn">
+                    <p className="zw-note is-warn mb-1.5 flex items-center gap-1">
                       <ShieldAlert size={11} /> Bạn chỉ được xem; cần quyền “Trả lời hội thoại Zalo” để gửi tin.
                     </p>
                   )}
                   {canReply && !onShift && (
-                    <p className="mb-1.5 flex items-center gap-1 text-[0.68rem] text-warn">
+                    <p className="zw-note is-warn mb-1.5 flex items-center gap-1">
                       <Clock size={11} /> Ngoài ca làm: bạn chỉ gửi được tin trong khung giờ Quản lý kênh đã cấu hình.
                     </p>
                   )}
                   {replyTo && (
-                    <div className="mb-1.5 flex items-center gap-2 rounded-lg border border-brand/40 bg-brand/30 px-2 py-1.5">
-                      <span className="text-[0.6rem] font-medium text-brand-deep">Trả lời</span>
-                      <span className="min-w-0 flex-1 truncate text-[0.68rem] text-ink-2">
+                    <div className="zw-reply-bar flex items-center">
+                      <span className="zw-quote-name">Trả lời</span>
+                      <span className="min-w-0 flex-1 truncate">
                         {replyTo.senderName}: {replyTo.text || "[đính kèm]"}
                       </span>
-                      <button className="rounded p-0.5 hover:bg-brand/20" onClick={handleCancelReply} title="Huỷ trả lời">
-                        <X size={10} />
+                      <button className="zw-icon-btn" style={{ width: 22, height: 22 }} onClick={handleCancelReply} title="Huỷ trả lời">
+                        <X size={11} />
                       </button>
                     </div>
                   )}
-                  <div className="flex items-end gap-2">
+                  <div className="zw-composer-row flex items-end">
                     <ChatToolbar
                       disabled={!canSendNow}
                       onAddImage={handleAddImage}
@@ -1070,7 +1097,7 @@ export default function ZaloHub() {
                       onEmojiSelect={handleEmojiSelect}
                     />
                     <textarea
-                      className="textarea max-h-32 min-h-9 flex-1 resize-none py-2 text-sm"
+                      className="zw-input"
                       rows={1}
                       placeholder={!canReply ? "Thiếu quyền trả lời hội thoại" : !onShift ? "Ngoài ca làm — không thể gửi tin" : replyTo ? `Trả lời ${replyTo.senderName}…` : `Nhắn cho ${selected.name}…`}
                       value={draft}
@@ -1084,48 +1111,47 @@ export default function ZaloHub() {
                       }}
                     />
                     <button
-                      className="btn btn-primary btn-icon h-9 w-9 shrink-0"
+                      className="zw-send"
                       disabled={!canSendNow || (!draft.trim() && !replyTo) || sending}
                       onClick={() => void handleSend()}
                       title={onShift ? "Gửi (Enter)" : "Ngoài ca làm"}
                     >
-                      {sending ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
+                      {sending ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
                     </button>
                   </div>
-                  <p className="mt-1 text-[0.6rem] text-muted">Enter để gửi · Shift+Enter xuống dòng · Biểu tượng cảm xúc, nhãn dán và ảnh gửi lên máy bạn. Nhấn chuột phải vào tin nhắn để thao tác thêm.</p>
+                  <p className="zw-note">Enter để gửi · Shift+Enter xuống dòng · Nhấn chuột phải vào tin nhắn để thao tác thêm.</p>
                 </div>
               </>
             )}
-          </Card>
+          </div>
 
           {/* thông tin hội thoại */}
           {selected && (
-            <Card className="hidden min-h-0 flex-col overflow-hidden p-0 xl:flex" style={{ height: "min(74vh, 780px)" }}>
-              <CardHeader title="Thông tin hội thoại" subtitle="Phân công & kênh nhận tin" icon={UserCheck} />
-              <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 pb-4">
-                <div className="flex flex-col items-center gap-1.5 rounded-xl bg-surface-2 px-3 py-4 text-center">
+            <div className="zw-info hidden xl:flex xl:flex-col">
+              <div className="zw-info-head">Thông tin hội thoại</div>
+              <div className="zw-info-body flex flex-col">
+                <div className="zw-info-card flex flex-col items-center">
                   <ConversationAvatar conversation={selected} size={58} />
-                  <p className="mt-1 text-sm font-semibold text-ink">{selected.name}</p>
-                  <p className="text-[0.68rem] text-muted">{selected.threadType === "group" ? `Nhóm · ${selected.memberCount} thành viên` : "Hội thoại cá nhân"}</p>
-                  <p className="font-mono text-[0.62rem] text-muted">{selected.threadId}</p>
+                  <p className="zw-info-name">{selected.name}</p>
+                  <p className="zw-info-sub">{selected.threadType === "group" ? `Nhóm · ${selected.memberCount} thành viên` : "Hội thoại cá nhân"}</p>
+                  <p className="zw-info-sub font-mono">{selected.threadId}</p>
                 </div>
 
                 <div>
-                  <p className="mb-1 text-[0.68rem] font-medium uppercase tracking-wide text-muted">Kênh Zalo</p>
-                  <div className="flex items-center gap-2 rounded-lg border border-line bg-surface px-2.5 py-2">
+                  <p className="zw-info-label">Kênh Zalo</p>
+                  <div className="zw-info-box flex items-center">
                     <Smartphone size={13} className="text-brand" />
-                    <span className="min-w-0 flex-1 truncate text-xs text-ink">
+                    <span className="min-w-0 flex-1 truncate">
                       {state.zaloAccounts.find((a) => a.id === selected.accountId)?.label || state.zaloAccounts.find((a) => a.id === selected.accountId)?.name || selected.accountId}
                     </span>
                   </div>
                 </div>
 
                 <div>
-                  <p className="mb-1 text-[0.68rem] font-medium uppercase tracking-wide text-muted">Nhân viên phụ trách</p>
+                  <p className="zw-info-label">Nhân viên phụ trách</p>
                   {canAssign ? (
                     <>
                       <select
-                        className="select h-9 text-xs"
                         value={state.zaloAssignments[selected.id]?.staffId ?? ""}
                         onChange={(e) => {
                           const staff = staffOptions.find((s) => s.id === e.target.value);
@@ -1139,7 +1165,7 @@ export default function ZaloHub() {
                         ))}
                       </select>
                       <button
-                        className="btn btn-sm mt-2 w-full"
+                        className="zw-btn"
                         disabled={state.zaloAssignments[selected.id]?.staffId === currentUser.id}
                         onClick={() => zaloAssign(selected.id, { id: currentUser.id, name: currentUser.name })}
                       >
@@ -1147,30 +1173,32 @@ export default function ZaloHub() {
                       </button>
                     </>
                   ) : (
-                    <p className="text-xs text-muted">{state.zaloAssignments[selected.id]?.staffName || "Chưa phân công"}</p>
+                    <p className="zw-info-sub">{state.zaloAssignments[selected.id]?.staffName || "Chưa phân công"}</p>
                   )}
                 </div>
 
                 {state.zaloAssignments[selected.id] && (
-                  <div className="rounded-lg bg-surface-2 px-2.5 py-2 text-[0.68rem] text-muted">
-                    Gán bởi <span className="font-medium text-ink-2">{state.zaloAssignments[selected.id].by}</span>
-                    <br />{new Date(state.zaloAssignments[selected.id].at).toLocaleString("vi-VN")}
+                  <div className="zw-info-card" style={{ alignItems: "flex-start", textAlign: "left" }}>
+                    <p className="zw-info-sub">
+                      Gán bởi <span style={{ color: "var(--zw-ink-2)", fontWeight: 600 }}>{state.zaloAssignments[selected.id].by}</span>
+                    </p>
+                    <p className="zw-info-sub">{new Date(state.zaloAssignments[selected.id].at).toLocaleString("vi-VN")}</p>
                   </div>
                 )}
 
                 <div>
-                  <p className="mb-1 text-[0.68rem] font-medium uppercase tracking-wide text-muted">Ca làm đang trực</p>
+                  <p className="zw-info-label">Ca làm đang trực</p>
                   {(() => {
                     const staffId = state.zaloAssignments[selected.id]?.staffId;
-                    if (!staffId) return <p className="text-xs text-muted">Chưa phân công nên chưa có ca trực.</p>;
+                    if (!staffId) return <p className="zw-info-sub">Chưa phân công nên chưa có ca trực.</p>;
                     const shift = shiftNowFor(zaloShifts, staffId, selected.accountId);
                     return shift
-                      ? <div className="flex items-center gap-1.5 text-xs text-ok"><CheckCircle2 size={12} /> {shift.start}–{shift.end} · đang trong ca</div>
-                      : <div className="flex items-center gap-1.5 text-xs text-muted"><Clock size={12} /> Ngoài ca làm đã cấu hình</div>;
+                      ? <div className="flex items-center gap-1.5 text-xs" style={{ color: "var(--zw-blue)" }}><CheckCircle2 size={12} /> {shift.start}–{shift.end} · đang trong ca</div>
+                      : <div className="zw-info-sub flex items-center gap-1.5"><Clock size={12} /> Ngoài ca làm đã cấu hình</div>;
                   })()}
                 </div>
               </div>
-            </Card>
+            </div>
           )}
         </div>
       )}
@@ -1524,8 +1552,8 @@ function ConversationAvatar({ conversation, size = 38 }: { conversation: ZaloCon
       className="grid shrink-0 place-items-center rounded-full font-semibold"
       style={{
         width: size, height: size,
-        background: conversation.threadType === "group" ? "var(--violet-soft)" : "var(--info-soft)",
-        color: conversation.threadType === "group" ? "var(--violet)" : "var(--info)",
+        background: conversation.threadType === "group" ? "var(--violet-soft)" : "var(--zw-blue-soft, var(--info-soft))",
+        color: conversation.threadType === "group" ? "var(--violet)" : "var(--zw-blue, var(--info))",
         fontSize: Math.max(10, size * 0.32),
       }}
     >
@@ -1554,40 +1582,28 @@ function MessageBubble({ message, compact, threadType, conversationName }: {
 }) {
   const self = message.isSelf;
   return (
-    <div className={cn("flex items-end gap-1.5", self ? "justify-end" : "justify-start", compact ? "mt-0.5" : "mt-2")}>
+    <div className={cn("zw-msg flex items-end", self ? "is-self justify-end" : "justify-start", compact && "is-compact")}>
       {!self && (
-        <span className={cn("mb-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-full bg-surface text-[0.6rem] font-semibold text-muted", compact && "invisible")}>
+        <span className={cn("zw-msg-avatar", compact && "is-hidden")}>
           {initials(message.senderName || "?")}
         </span>
       )}
-      <div className={cn("max-w-[82%] sm:max-w-[70%]", self && "items-end")}>
+      <div className="zw-msg-body flex flex-col">
         {!self && threadType === "group" && !compact && (
-          <p className="mb-0.5 px-1 text-[0.62rem] font-medium text-muted">{message.senderName && message.senderName !== "Bạn" ? message.senderName : conversationName}</p>
+          <p className="zw-sender">{message.senderName && message.senderName !== "Bạn" ? message.senderName : conversationName}</p>
         )}
-        <div
-          className={cn(
-            "rounded-2xl px-3 py-1.5 text-[0.82rem] leading-relaxed shadow-sm relative",
-            self
-              ? "rounded-br-md bg-brand text-white"
-              : cn(
-                  "rounded-bl-md border border-line bg-surface text-ink",
-                  message.quote ? "border-l-4 border-brand" : "",
-                ),
-          )}
-        >
+        <div className="zw-bubble">
           {message.quote && (
-            <div className={cn("mb-1 rounded-lg border-l-2 px-2 py-1 text-[0.68rem]", self ? "border-white/50 bg-white/10" : "border-brand/50 bg-surface-2 text-ink-2")}>
-              <p className="flex items-center gap-1 font-medium">
-                <span className="text-[0.6rem]">↩</span> {message.quote.senderName || "Trích dẫn"}
-              </p>
-              <p className={cn("line-clamp-2", self ? "text-white/80" : "text-muted")}>{message.quote.text}</p>
+            <div className="zw-quote">
+              <p className="zw-quote-name"><Reply size={10} className="inline" /> {message.quote.senderName || "Trích dẫn"}</p>
+              <p className="zw-quote-text">{message.quote.text}</p>
             </div>
           )}
           {message.kind === "system" ? (
-            <p className={cn("italic", self ? "text-white/85" : "text-muted")}>{message.text || "[Thông báo hệ thống]"}</p>
+            <p style={{ fontStyle: "italic", color: "var(--zw-muted)" }}>{message.text || "[Thông báo hệ thống]"}</p>
           ) : (
             <>
-              {message.text && <p className="whitespace-pre-wrap break-words">{message.text}</p>}
+              {message.text && <p style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{message.text}</p>}
               {message.attachments.length > 0 && (
                 <div className={cn("space-y-1.5", message.text && "mt-1.5")}>
                   {message.attachments.map((attachment, index) => (
@@ -1596,11 +1612,11 @@ function MessageBubble({ message, compact, threadType, conversationName }: {
                 </div>
               )}
               {!message.text && message.attachments.length === 0 && (
-                <p className={cn("text-[0.72rem] italic", self ? "text-white/70" : "text-muted")}>[Tin nhắn {message.rawType || "không hỗ trợ"}]</p>
+                <p style={{ fontSize: 12, fontStyle: "italic", color: "var(--zw-muted)" }}>[Tin nhắn {message.rawType || "không hỗ trợ"}]</p>
               )}
             </>
           )}
-          <p className={cn("mt-0.5 text-right text-[0.58rem]", self ? "text-white/70" : "text-muted")}>{fmtTime(message.at)}</p>
+          <p className="zw-bubble-time">{fmtTime(message.at)}</p>
         </div>
       </div>
     </div>
@@ -1608,10 +1624,7 @@ function MessageBubble({ message, compact, threadType, conversationName }: {
 }
 
 function AttachmentView({ attachment, self }: { attachment: ZaloAttachment; self: boolean }) {
-  const linkClass = cn(
-    "flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs underline-offset-2",
-    self ? "bg-white/15 text-white hover:bg-white/25" : "bg-surface-2 text-ink-2 hover:bg-surface-3",
-  );
+  const linkClass = cn("zw-attach", self && "is-self");
 
   switch (attachment.kind) {
     case "image":
@@ -1629,7 +1642,7 @@ function AttachmentView({ attachment, self }: { attachment: ZaloAttachment; self
     case "sticker":
       return attachment.thumb
         ? <img src={attachment.thumb} alt="Nhãn dán" referrerPolicy="no-referrer" className="h-24 w-24 object-contain" />
-        : <span className={cn("inline-flex items-center gap-1 text-xs", self ? "text-white/80" : "text-muted")}><Sticker size={12} /> Nhãn dán</span>;
+        : <span className="inline-flex items-center gap-1 text-xs text-muted"><Sticker size={12} /> Nhãn dán</span>;
     case "video":
       return attachment.thumb
         ? (
@@ -1642,14 +1655,14 @@ function AttachmentView({ attachment, self }: { attachment: ZaloAttachment; self
     case "voice":
       return attachment.url
         ? <audio controls src={attachment.url} className="h-8 max-w-[220px]" />
-        : <span className={cn("inline-flex items-center gap-1 text-xs", self ? "text-white/80" : "text-muted")}><Mic size={12} /> Tin nhắn thoại</span>;
+        : <span className="inline-flex items-center gap-1 text-xs text-muted"><Mic size={12} /> Tin nhắn thoại</span>;
     case "file":
       return (
         <a href={attachment.url} target="_blank" rel="noreferrer noopener" className={linkClass} download>
           <FileText size={14} />
           <span className="min-w-0 flex-1">
             <span className="block truncate font-medium">{attachment.title || "Tệp đính kèm"}</span>
-            <span className={cn("block text-[0.6rem]", self ? "text-white/70" : "text-muted")}>{formatBytes(attachment.size) || attachment.mime || "Tệp"}</span>
+            <span className="zw-attach-sub">{formatBytes(attachment.size) || attachment.mime || "Tệp"}</span>
           </span>
           <Download size={12} />
         </a>
@@ -1660,7 +1673,7 @@ function AttachmentView({ attachment, self }: { attachment: ZaloAttachment; self
           <Link2 size={14} />
           <span className="min-w-0 flex-1">
             <span className="block truncate font-medium">{attachment.title || attachment.url || "Liên kết"}</span>
-            {attachment.description && <span className={cn("block truncate text-[0.6rem]", self ? "text-white/70" : "text-muted")}>{attachment.description}</span>}
+            {attachment.description && <span className="zw-attach-sub">{attachment.description}</span>}
           </span>
           <ExternalLink size={11} />
         </a>
@@ -1676,7 +1689,7 @@ function AttachmentView({ attachment, self }: { attachment: ZaloAttachment; self
           <MapPin size={14} />
           <span className="min-w-0 flex-1">
             <span className="block truncate font-medium">{attachment.title || "Vị trí"}</span>
-            {attachment.description && <span className={cn("block truncate text-[0.6rem]", self ? "text-white/70" : "text-muted")}>{attachment.description}</span>}
+            {attachment.description && <span className="zw-attach-sub">{attachment.description}</span>}
           </span>
         </a>
       );

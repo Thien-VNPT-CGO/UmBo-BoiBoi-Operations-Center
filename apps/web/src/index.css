@@ -375,6 +375,400 @@ textarea.input, .textarea { height: auto; padding: 0.65rem 0.8rem; resize: verti
   }
 }
 
+/* ============================================================
+   Zalo Web replica — Hộp thư M32 (/zalo-hub)
+   Mô phỏng giao diện chat.zalo.me: nền sáng, xanh Zalo #0068FF,
+   danh sách hội thoại và bong bóng tin nhắn kiểu Zalo.
+   Toàn bộ style được scope trong .zw-app để không ảnh hưởng trang khác.
+   ============================================================ */
+.zw-app {
+  --zw-bg: #eef0f3;
+  --zw-panel: #ffffff;
+  --zw-line: #e3e7ed;
+  --zw-hover: #f2f4f7;
+  --zw-active: #e5efff;
+  --zw-ink: #081c36;
+  --zw-ink-2: #33475f;
+  --zw-muted: #75889e;
+  --zw-blue: #0068ff;
+  --zw-blue-soft: #e5efff;
+  --zw-bubble: #ffffff;
+  --zw-bubble-self: #e5efff;
+  --brand: #0068ff;
+  --brand-deep: #0055d4;
+  --brand-soft: #e5efff;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  height: min(78vh, 860px);
+  min-height: 520px;
+  overflow: hidden;
+  border: 1px solid var(--zw-line);
+  border-radius: 14px;
+  background: var(--zw-panel);
+  color: var(--zw-ink);
+  box-shadow: var(--shadow-sm);
+}
+
+.dark .zw-app {
+  --zw-bg: #0d141d;
+  --zw-panel: #131b25;
+  --zw-line: #21303f;
+  --zw-hover: #1a2531;
+  --zw-active: #12345c;
+  --zw-ink: #e9eff7;
+  --zw-ink-2: #c3cdda;
+  --zw-muted: #8698ad;
+  --zw-blue: #4d91ff;
+  --zw-blue-soft: #14304f;
+  --zw-bubble: #1b2634;
+  --zw-bubble-self: #17385c;
+  --brand: #4d91ff;
+  --brand-deep: #8dbcff;
+  --brand-soft: #14304f;
+}
+
+@media (max-width: 1023px) {
+  .zw-app { height: calc(100dvh - 190px); min-height: 440px; }
+  .zw-sidebar.is-collapsed,
+  .zw-chat.is-collapsed { display: none; }
+}
+
+@media (min-width: 1024px) {
+  .zw-app { grid-template-columns: 316px minmax(0, 1fr); }
+  .zw-app.zw-with-info { grid-template-columns: 316px minmax(0, 1fr); }
+}
+
+@media (min-width: 1280px) {
+  .zw-app.zw-with-info { grid-template-columns: 316px minmax(0, 1fr) 288px; }
+}
+
+/* remap các tiện ích dùng chung để hoà vào tông Zalo */
+.zw-app .text-ink { color: var(--zw-ink); }
+.zw-app .text-ink-2 { color: var(--zw-ink-2); }
+.zw-app .text-muted { color: var(--zw-muted); }
+.zw-app .bg-surface { background: var(--zw-panel); }
+.zw-app .bg-surface-2 { background: var(--zw-hover); }
+.zw-app .bg-surface-3 { background: var(--zw-hover); }
+.zw-app .border-line { border-color: var(--zw-line); }
+
+/* ---------- cột danh sách hội thoại ---------- */
+.zw-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--zw-panel);
+  border-right: 1px solid var(--zw-line);
+}
+.zw-side-head { padding: 10px 12px 8px; border-bottom: 1px solid var(--zw-line); }
+.zw-search { position: relative; }
+.zw-search-icon { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--zw-muted); pointer-events: none; }
+.zw-search input {
+  width: 100%;
+  height: 36px;
+  padding: 0 12px 0 34px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--zw-hover);
+  color: var(--zw-ink);
+  font-size: 13px;
+  outline: none;
+  transition: background 0.15s ease, box-shadow 0.15s ease;
+}
+.zw-search input::placeholder { color: var(--zw-muted); }
+.zw-search input:focus { background: var(--zw-panel); box-shadow: 0 0 0 2px color-mix(in srgb, var(--zw-blue) 30%, transparent); }
+
+.zw-filters { display: flex; align-items: center; gap: 4px; margin-top: 8px; overflow-x: auto; scrollbar-width: none; }
+.zw-filters::-webkit-scrollbar { display: none; }
+.zw-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--zw-ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.zw-pill:hover { background: var(--zw-hover); }
+.zw-pill.is-active { background: var(--zw-blue-soft); color: var(--zw-blue); }
+.zw-pill-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--zw-blue);
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 700;
+}
+.zw-account-select {
+  width: 100%;
+  height: 30px;
+  margin-top: 6px;
+  padding: 0 8px;
+  border: 1px solid var(--zw-line);
+  border-radius: 8px;
+  background: var(--zw-panel);
+  color: var(--zw-ink-2);
+  font-size: 12px;
+  outline: none;
+}
+
+.zw-conv-list { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 0 10px; }
+.zw-conv {
+  display: flex;
+  width: 100%;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+.zw-conv:hover { background: var(--zw-hover); }
+.zw-conv.is-active { background: var(--zw-active); }
+.zw-conv-main { display: flex; flex: 1; flex-direction: column; gap: 1px; min-width: 0; }
+.zw-conv-top { display: flex; align-items: center; gap: 6px; }
+.zw-conv-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--zw-ink); font-size: 13.5px; font-weight: 600; }
+.zw-conv-tag { flex: none; padding: 1px 5px; border-radius: 4px; background: var(--zw-hover); color: var(--zw-muted); font-size: 10px; font-weight: 600; }
+.zw-conv-time { flex: none; margin-left: auto; color: var(--zw-muted); font-size: 10.5px; }
+.zw-conv-bottom { display: flex; align-items: center; gap: 6px; }
+.zw-conv-preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--zw-muted); font-size: 12.5px; }
+.zw-unread {
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--zw-blue);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.zw-conv-meta { display: flex; align-items: center; gap: 4px; min-width: 0; color: var(--zw-muted); font-size: 10.5px; }
+.zw-conv-meta > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zw-conv-assignee { color: var(--zw-blue); }
+
+/* ---------- khung chat ---------- */
+.zw-chat { display: flex; flex-direction: column; min-height: 0; background: var(--zw-panel); }
+.zw-chat-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 62px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--zw-line);
+  background: var(--zw-panel);
+}
+.zw-chat-id { flex: 1; min-width: 0; }
+.zw-chat-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--zw-ink); font-size: 14px; font-weight: 600; }
+.zw-chat-sub { display: flex; align-items: center; gap: 5px; overflow: hidden; color: var(--zw-muted); font-size: 11.5px; white-space: nowrap; text-overflow: ellipsis; }
+.zw-chat-tools { display: flex; flex: none; align-items: center; gap: 6px; }
+.zw-icon-btn {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--zw-ink-2);
+  cursor: pointer;
+}
+.zw-icon-btn:hover { background: var(--zw-hover); color: var(--zw-blue); }
+.zw-status-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 600; }
+.zw-status-chip.is-ok { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); }
+.zw-status-chip.is-warn { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }
+.zw-assign-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 140px; padding: 2px 8px; border-radius: 999px; background: var(--zw-blue-soft); color: var(--zw-blue); font-size: 10.5px; font-weight: 600; }
+.zw-assign-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.zw-thread {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 16px 6px;
+  background: var(--zw-bg);
+}
+.zw-day { display: flex; justify-content: center; margin: 12px 0 8px; }
+.zw-day span {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--zw-ink) 7%, transparent);
+  color: var(--zw-ink-2);
+  font-size: 11px;
+}
+.zw-msg-row { border-radius: 8px; padding: 2px 4px; }
+.zw-msg-row:hover { background: color-mix(in srgb, var(--zw-ink) 3%, transparent); }
+.zw-msg { display: flex; align-items: flex-end; gap: 8px; margin-top: 3px; }
+.zw-msg.is-self { justify-content: flex-end; }
+.zw-msg.is-compact { margin-top: 1px; }
+.zw-msg-avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--zw-hover);
+  color: var(--zw-muted);
+  font-size: 10px;
+  font-weight: 600;
+}
+.zw-msg-avatar.is-hidden { visibility: hidden; }
+.zw-msg-body { display: flex; flex-direction: column; max-width: 78%; }
+.zw-msg.is-self .zw-msg-body { align-items: flex-end; }
+.zw-sender { margin: 0 4px 2px; color: var(--zw-muted); font-size: 11px; }
+.zw-bubble {
+  position: relative;
+  padding: 7px 11px;
+  border: 1px solid color-mix(in srgb, var(--zw-ink) 6%, transparent);
+  border-radius: 12px;
+  background: var(--zw-bubble);
+  box-shadow: 0 1px 1px rgba(8, 28, 54, 0.04);
+  color: var(--zw-ink);
+  font-size: 13.5px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+.zw-msg.is-self .zw-bubble { background: var(--zw-bubble-self); border-color: color-mix(in srgb, var(--zw-blue) 16%, transparent); }
+.zw-bubble-time { margin-top: 2px; text-align: right; color: var(--zw-muted); font-size: 10px; }
+.zw-quote {
+  margin-bottom: 5px;
+  padding: 4px 8px;
+  border-left: 3px solid var(--zw-blue);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--zw-blue) 8%, transparent);
+  font-size: 12px;
+  color: var(--zw-ink-2);
+}
+.zw-quote-name { color: var(--zw-blue); font-size: 11px; font-weight: 600; }
+.zw-quote-text { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; color: var(--zw-muted); }
+.zw-attach {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--zw-ink) 6%, transparent);
+  color: var(--zw-ink-2);
+  font-size: 12px;
+  text-decoration: none;
+}
+.zw-attach:hover { background: color-mix(in srgb, var(--zw-blue) 12%, transparent); color: var(--zw-blue); }
+.zw-attach-sub { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10.5px; color: var(--zw-muted); }
+.zw-msg-foot { display: flex; align-items: center; justify-content: space-between; margin-top: 1px; padding: 0 4px; }
+.zw-msg-foot .zw-seen { color: var(--zw-blue); font-size: 9.5px; }
+
+/* ---------- ô soạn tin ---------- */
+.zw-composer { padding: 8px 12px 9px; border-top: 1px solid var(--zw-line); background: var(--zw-panel); }
+.zw-reply-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--zw-blue-soft);
+  color: var(--zw-ink-2);
+  font-size: 12px;
+}
+.zw-composer-row { display: flex; align-items: flex-end; gap: 8px; }
+.zw-composer .zw-input {
+  flex: 1;
+  min-height: 38px;
+  max-height: 130px;
+  padding: 9px 14px;
+  border: 0;
+  border-radius: 18px;
+  background: var(--zw-hover);
+  color: var(--zw-ink);
+  font-size: 13.5px;
+  line-height: 1.4;
+  outline: none;
+  resize: none;
+}
+.zw-composer .zw-input:focus { background: var(--zw-panel); box-shadow: inset 0 0 0 1px var(--zw-blue); }
+.zw-composer .zw-input:disabled { opacity: 0.7; cursor: not-allowed; }
+.zw-send {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--zw-blue);
+  color: #fff;
+  cursor: pointer;
+  transition: filter 0.12s ease;
+}
+.zw-send:hover:not(:disabled) { filter: brightness(1.07); }
+.zw-send:disabled { background: color-mix(in srgb, var(--zw-ink) 12%, transparent); color: var(--zw-muted); cursor: not-allowed; }
+.zw-note { margin-top: 5px; color: var(--zw-muted); font-size: 10.5px; }
+.zw-note.is-warn { color: var(--warn); }
+
+/* ---------- cột thông tin hội thoại ---------- */
+.zw-info { min-height: 0; border-left: 1px solid var(--zw-line); background: var(--zw-panel); }
+.zw-info-head { padding: 14px 14px 12px; border-bottom: 1px solid var(--zw-line); color: var(--zw-ink); font-size: 13px; font-weight: 600; }
+.zw-info-body { display: flex; flex: 1; flex-direction: column; gap: 14px; min-height: 0; overflow-y: auto; padding: 14px; }
+.zw-info-card { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 16px 10px; border-radius: 12px; background: var(--zw-bg); text-align: center; }
+.zw-info-name { margin-top: 4px; color: var(--zw-ink); font-size: 13.5px; font-weight: 600; }
+.zw-info-sub { color: var(--zw-muted); font-size: 11px; }
+.zw-info-label { margin-bottom: 5px; color: var(--zw-muted); font-size: 10.5px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+.zw-info-box { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--zw-line); border-radius: 10px; background: var(--zw-panel); color: var(--zw-ink); font-size: 12.5px; }
+.zw-info select {
+  width: 100%;
+  height: 34px;
+  padding: 0 8px;
+  border: 1px solid var(--zw-line);
+  border-radius: 10px;
+  background: var(--zw-panel);
+  color: var(--zw-ink);
+  font-size: 12.5px;
+  outline: none;
+}
+.zw-info .zw-btn { width: 100%; margin-top: 8px; }
+.zw-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--zw-line);
+  border-radius: 10px;
+  background: var(--zw-panel);
+  color: var(--zw-ink-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+.zw-btn:hover { background: var(--zw-hover); }
+.zw-btn.is-primary { border-color: var(--zw-blue); background: var(--zw-blue); color: #fff; }
+.zw-btn.is-primary:hover { filter: brightness(1.07); background: var(--zw-blue); }
+.zw-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.zw-btn.is-primary:disabled { background: color-mix(in srgb, var(--zw-ink) 12%, transparent); border-color: transparent; color: var(--zw-muted); }
+
+/* ---------- trạng thái rỗng / nhãn trong khung Zalo ---------- */
+.zw-empty { height: 100%; padding: 28px 22px; text-align: center; }
+.zw-empty-icon { display: grid; place-items: center; width: 52px; height: 52px; margin: 0 auto 10px; border-radius: 50%; background: var(--zw-blue-soft); color: var(--zw-blue); }
+.zw-empty-title { color: var(--zw-ink); font-size: 13.5px; font-weight: 600; }
+.zw-empty-desc { max-width: 300px; margin: 4px auto 0; color: var(--zw-muted); font-size: 12px; line-height: 1.55; }
+.zw-empty .zw-btn { margin-top: 12px; }
+
 /* ---------- misc ---------- */
 .divider { height: 1px; background: var(--line); }
 .tabular { font-variant-numeric: tabular-nums; }

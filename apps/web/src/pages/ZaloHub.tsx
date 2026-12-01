@@ -1954,7 +1954,6 @@ function MessageBubble({ message, compact, threadType, conversationName, actions
           {initials(message.senderName || "?")}
         </span>
       )}
-      {self && actions && <div className="zw-msg-actions flex items-center">{actions}</div>}
       <div className="zw-msg-body flex flex-col">
         {!self && threadType === "group" && !compact && (
           <p className="zw-sender">{message.senderName && message.senderName !== "Bạn" ? message.senderName : conversationName}</p>
@@ -1990,8 +1989,10 @@ function MessageBubble({ message, compact, threadType, conversationName, actions
           )}
           <p className="zw-bubble-time">{fmtTime(message.at)}</p>
         </div>
+        {actions && (
+          <div className={cn("zw-msg-actions items-center", self ? "is-self" : "is-peer")}>{actions}</div>
+        )}
       </div>
-      {!self && actions && <div className="zw-msg-actions flex items-center">{actions}</div>}
     </div>
   );
 }

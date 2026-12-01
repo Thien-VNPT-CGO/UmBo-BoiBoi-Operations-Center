@@ -2,13 +2,22 @@
 
 Cầu nối Zalo cá nhân cục bộ cho phân hệ **M32 · Quản lý Tổng hợp Zalo**.
 
-Cầu nối chạy trên máy người dùng, đăng nhập từng tài khoản Zalo bằng QR, giữ phiên trong
-`.data/sessions/`, mở HTTP + SSE tại `127.0.0.1:4321`. Trang web **không** đăng nhập Zalo và
+Cầu nối chạy như một tiến trình Node độc lập, đăng nhập từng tài khoản Zalo bằng QR, giữ phiên
+trong thư mục dữ liệu, mở HTTP + SSE tại `127.0.0.1:4321`. Trang web **không** đăng nhập Zalo và
 **không** lưu cookie; web chỉ đọc/ghi qua HTTP nội bộ.
+
+Có hai cách triển khai:
+
+1. **Cục bộ trên máy người dùng** — mỗi người tự chạy cầu nối; web gọi `http://127.0.0.1:4321`.
+2. **Dùng chung trên máy chủ** (bản đang triển khai) — cầu nối chạy trên VPS, nginx chuyển tiếp
+   `/zalo-bridge/*` qua HTTPS cùng tên miền. Mọi tài khoản được xem M32 (Admin, Quản lý kênh Zalo,
+   Nhân viên chat Zalo) dùng chung một cầu nối; token do API `/api/auth/bridge` cấp cho phiên đã
+   đăng nhập nên không lộ ra ngoài. Xem mục **Chạy dùng chung trên VPS**.
 
 > **Cảnh báo:** cầu nối dùng [`zca-js`](https://github.com/RFS-ADRENO/zca-js) mô phỏng Zalo Web,
 > không phải API chính thức. Tài khoản có thể bị Zalo cảnh báo hoặc khoá. Chỉ kết nối tài khoản
-> do bạn sở hữu hoặc được chủ tài khoản cho phép. Không mở cổng này ra Internet.
+> do bạn sở hữu hoặc được chủ tài khoản cho phép. Khi chạy trên máy chủ, phiên Zalo nằm trên máy
+> chủ và đăng nhập từ IP máy chủ — hiểu rõ rủi ro trước khi dùng.
 
 ---
 
@@ -16,7 +25,7 @@ Cầu nối chạy trên máy người dùng, đăng nhập từng tài khoản 
 
 - Node.js **20+**
 - Một tài khoản Zalo cá nhân trên điện thoại để quét QR
-- Trình duyệt chạy web app trên **cùng máy** với cầu nối
+- Trình duyệt chạy web app (cùng máy nếu chạy cầu nối cục bộ)
 
 ## Cài & chạy
 
@@ -34,6 +43,54 @@ tương ứng. Tất cả tài khoản đã kết nối được nghe tin đồn
 
 Giữ cửa sổ terminal mở trong lúc dùng. Dừng bằng `Ctrl+C`; cầu nối ghi nốt bộ đệm trước khi thoát.
 
+## Chạy dùng chung trên VPS
+
+Bản triển khai tại `https://operations-center-umbomilk-boiboi.duckdns.org` dùng **một** cầu nối
+trên máy chủ để mọi vai trò có quyền xem M32 đều kết nối được từ bất kỳ máy nào (trình duyệt
+không thể gọi cầu nối HTTP trong LAN khi trang web chạy HTTPS).
+
+```bash
+# 1) Cài phụ thuộc (một lần, mỗi khi package.json đổi)
+cd /opt/umbo-ops/app/apps/zalo-bridge && npm ci --omit=dev
+
+# 2) Tệp môi trường (không commit)
+sudo install -m 600 /dev/null /opt/umbo-ops/zalo-bridge.env
+sudo tee /opt/umbo-ops/zalo-bridge.env >/dev/null <<'EOF'
+ZALO_BRIDGE_HOST=127.0.0.1
+ZALO_BRIDGE_PORT=4321
+ZALO_BRIDGE_TOKEN=<chuỗi ngẫu nhiên 48+ ký tự>
+ZALO_BRIDGE_ORIGINS=https://operations-center-umbomilk-boiboi.duckdns.org
+ZALO_BRIDGE_DATA_DIR=/var/lib/umbo-zalo
+EOF
+sudo mkdir -p /var/lib/umbo-zalo
+
+# 3) systemd
+sudo systemctl enable --now zalo-bridge
+curl -s -H "X-Bridge-Token: <token>" http://127.0.0.1:4321/health
+```
+
+Nginx (site `umbo-ops`) chuyển tiếp cùng nguồn, giữ SSE không đệm:
+
+```nginx
+location /zalo-bridge/ {
+  proxy_pass http://127.0.0.1:4321/;
+  proxy_http_version 1.1;
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto $scheme;
+  proxy_set_header Connection "";
+  proxy_buffering off;
+  proxy_cache off;
+  proxy_read_timeout 3600s;
+  proxy_send_timeout 3600s;
+}
+```
+
+Web app nhận `ZALO_BRIDGE_URL=/zalo-bridge` và `ZALO_BRIDGE_TOKEN` từ `apps/web/.env` (máy chủ
+đọc, không nhúng vào bundle). Trình duyệt gọi `/api/auth/bridge` để lấy địa chỉ + token; API chỉ
+trả cho phiên hợp lệ có quyền xem M32. Quyền **kết nối** (`zalo.accounts.connect`) vẫn do giao
+diện kiểm tra: Admin và **Quản lý kênh Zalo** được quét QR, nhân viên chat chỉ đọc/trả lời.
+
 ## Biến môi trường
 
 | Biến | Mặc định | Ý nghĩa |
@@ -42,6 +99,7 @@ Giữ cửa sổ terminal mở trong lúc dùng. Dừng bằng `Ctrl+C`; cầu n
 | `ZALO_BRIDGE_HOST` | `127.0.0.1` | Địa chỉ bind; **không** đổi thành `0.0.0.0` trừ khi hiểu rõ rủi ro |
 | `ZALO_BRIDGE_TOKEN` | trống | Nếu đặt, mọi request phải kèm `X-Bridge-Token` (SSE dùng `?token=`) |
 | `ZALO_BRIDGE_ORIGINS` | tên miền web đã triển khai | Danh sách origin HTTPS được phép gọi cầu nối, phân tách bằng dấu phẩy (ngoài localhost) |
+| `ZALO_BRIDGE_DATA_DIR` | `<repo>/apps/zalo-bridge/.data` | Thư mục dữ liệu; đặt ngoài mã nguồn khi chạy trên máy chủ |
 | `ZALO_AUTO_SYNC` | `1` | Tự đồng bộ lịch sử từ điện thoại khi kết nối/khôi phục phiên (`0` để tắt) |
 | `ZALO_AUTO_SYNC_DAYS` | `7` | Số ngày đồng bộ định kỳ cho kênh đã từng đồng bộ (1–365) |
 | `ZALO_FIRST_SYNC_DAYS` | `30` | Lần đồng bộ đầu ngay sau khi quét QR: số ngày lấy lùi (1–3650) |
@@ -55,8 +113,9 @@ Giữ cửa sổ terminal mở trong lúc dùng. Dừng bằng `Ctrl+C`; cầu n
 | `ZALO_USER_AGENT` | Firefox trên Windows | User-Agent khi đăng nhập; đổi nếu Zalo chặn |
 | `ZALO_DEBUG` | `0` | `1` để in log zca-js |
 
-Nếu dùng token, đặt trên web: `VITE_ZALO_BRIDGE_TOKEN=<token>` hoặc
-`localStorage.setItem("umbo-zalo-bridge-token", "<token>")` rồi tải lại trang.
+Nếu chạy cục bộ và dùng token, đặt trên web: `VITE_ZALO_BRIDGE_TOKEN=<token>` hoặc
+`localStorage.setItem("umbo-zalo-bridge-token", "<token>")` rồi tải lại trang. Khi chạy trên máy
+chủ, web tự lấy token qua `/api/auth/bridge` — không cần nhập tay.
 
 ## Dữ liệu trên máy
 

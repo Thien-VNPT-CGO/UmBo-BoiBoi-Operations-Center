@@ -29,6 +29,16 @@ export function storeBridgeUrl(url: string) {
   }
 }
 
+/** Lưu token cầu nối dùng chung do máy chủ cấp cho phiên đã đăng nhập. */
+export function storeBridgeToken(token: string) {
+  try {
+    if (token.trim()) localStorage.setItem("umbo-zalo-bridge-token", token.trim());
+    else localStorage.removeItem("umbo-zalo-bridge-token");
+  } catch {
+    /* trình duyệt chặn lưu trữ */
+  }
+}
+
 export const ZALO_BRIDGE_URL =
   storedBridgeUrl() || envValue("VITE_ZALO_BRIDGE_URL")?.replace(/\/+$/, "") || DEFAULT_BASE_URL;
 

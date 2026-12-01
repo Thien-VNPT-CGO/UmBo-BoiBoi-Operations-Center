@@ -12,9 +12,10 @@ import { cn, fmtTime, initials, timeAgo } from "../lib/utils";
 import {
   bridgeAccounts, bridgeCancelLogin, bridgeConversations, bridgeHealth, bridgeLoginState, bridgeLogout,
   bridgeMarkRead, bridgeMessages, bridgeOlder, bridgeRefresh, bridgeSend, bridgeStartLogin, bridgeSyncHistory,
-  bridgeTyping, bridgeEvents, bridgeStateFromError, storeBridgeUrl,
+  bridgeTyping, bridgeEvents, bridgeStateFromError, storeBridgeUrl, storeBridgeToken,
   type ZaloLoginState,
 } from "../lib/zaloBridge";
+import { authApi } from "../lib/authApi";
 import type {
   ZaloAccount, ZaloAccountStatus, ZaloAttachment, ZaloConversation, ZaloMessage, ZaloPinnedMessage,
   ZaloReaction, ZaloShift, ZaloSyncEvent, ZaloMessageStatus,
@@ -230,6 +231,39 @@ export default function ZaloHub() {
     const timer = window.setInterval(() => { void reload(); }, 20_000);
     return () => window.clearInterval(timer);
   }, [reload]);
+
+  /**
+   * Cầu nối dùng chung: máy chủ trả địa chỉ cùng nguồn (`/zalo-bridge`) và token
+   * cho phiên đã đăng nhập có quyền xem M32. Nhờ vậy Quản lý kênh Zalo (và mọi
+   * máy khác) dùng đúng cầu nối trên VPS thay vì 127.0.0.1 của riêng admin.
+   * Nếu máy chủ chưa cấu hình, giữ nguyên cầu nối cục bộ.
+   */
+  const appliedSharedBridge = useRef(false);
+  useEffect(() => {
+    if (appliedSharedBridge.current) return;
+    appliedSharedBridge.current = true;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const config = await authApi.bridgeConfig();
+        if (cancelled || !config.baseUrl) return;
+        storeBridgeUrl(config.baseUrl);
+        storeBridgeToken(config.token ?? "");
+        if (config.baseUrl !== bridgeUrl) {
+          dispatch({
+            type: "ZALO_BRIDGE",
+            patch: { baseUrl: config.baseUrl, status: "unknown", error: undefined },
+          });
+        } else {
+          // Token vừa được cấp/thay đổi: thử lại ngay với cấu hình mới.
+          void reload();
+        }
+      } catch {
+        /* Máy chủ chưa cấu hình cầu nối dùng chung — giữ cầu nối cục bộ. */
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [bridgeUrl, dispatch, reload]);
 
   useEffect(() => bridgeEvents({
     onHello: ({ bridge }) => dispatch({

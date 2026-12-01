@@ -5,7 +5,10 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 export const ROOT = path.resolve(here, "..");
-export const DATA_DIR = path.join(ROOT, ".data");
+/** Thư mục dữ liệu (phiên Zalo + bộ đệm). Đặt ngoài mã nguồn khi chạy trên máy chủ. */
+export const DATA_DIR = process.env.ZALO_BRIDGE_DATA_DIR
+  ? path.resolve(process.env.ZALO_BRIDGE_DATA_DIR)
+  : path.join(ROOT, ".data");
 export const SESSION_DIR = path.join(DATA_DIR, "sessions");
 export const STATE_FILE = path.join(DATA_DIR, "state.json");
 

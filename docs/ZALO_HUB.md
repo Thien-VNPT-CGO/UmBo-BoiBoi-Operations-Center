@@ -16,8 +16,12 @@ Admin (M10 · IAM)
 
 ## 1. Phạm vi và nguyên tắc dữ liệu
 
-- **Nguồn sự thật:** cầu nối cục bộ `apps/zalo-bridge` (zca-js) giữ tài khoản, hội thoại và tin nhắn.
-- **Web không đăng nhập Zalo, không giữ cookie.** Web chỉ gọi HTTP + SSE tới `127.0.0.1:4321`.
+- **Nguồn sự thật:** cầu nối `apps/zalo-bridge` (zca-js) giữ tài khoản, hội thoại và tin nhắn.
+- **Web không đăng nhập Zalo, không giữ cookie.** Web chỉ gọi HTTP + SSE tới cầu nối.
+- **Bản triển khai dùng chung cầu nối trên VPS:** nginx chuyển tiếp `/zalo-bridge/*` qua HTTPS cùng
+  tên miền; token do `/api/auth/bridge` cấp cho phiên đăng nhập có quyền xem M32. Nhờ vậy Admin và
+  Quản lý kênh Zalo kết nối được từ bất kỳ máy nào, không phụ thuộc máy nào đang chạy Node.
+  Chạy cục bộ `127.0.0.1:4321` vẫn được hỗ trợ khi máy chủ không cấu hình `ZALO_BRIDGE_URL`.
 - **Không dựng dữ liệu mẫu.** Chưa bật cầu nối ⇒ hộp thư trống kèm hướng dẫn; chưa kết nối kênh ⇒
   nút “Kết nối Zalo”.
 - **Phân công và ca làm** lưu trên trình duyệt hiện tại (`umbo-zalo-config-v1`) vì là cấu hình nội bộ
@@ -115,19 +119,28 @@ npm start
 
 Chi tiết biến môi trường, API và xử lý sự cố: [`apps/zalo-bridge/README.md`](../apps/zalo-bridge/README.md).
 
+Bản chạy trên VPS: cầu nối do systemd `zalo-bridge` quản lý, dữ liệu ở `/var/lib/umbo-zalo`, nginx
+chuyển tiếp `/zalo-bridge/*` → `127.0.0.1:4321`. Cấu hình `apps/web/.env` trên máy chủ:
+
+```bash
+ZALO_BRIDGE_URL=/zalo-bridge
+ZALO_BRIDGE_TOKEN=<cùng token với /opt/umbo-ops/zalo-bridge.env>
+```
+
 ### Web
 
-Mặc định web gọi `http://127.0.0.1:4321`. Nếu cầu nối ở cổng khác:
+Mặc định (khi máy chủ chưa cấu hình) web gọi `http://127.0.0.1:4321`. Nếu cầu nối ở cổng khác:
 
 ```bash
 # apps/web/.env.local
 VITE_ZALO_BRIDGE_URL=http://127.0.0.1:4322
 ```
 
-Hoặc đổi trực tiếp trong tab **Cầu nối** (lưu vào `localStorage` của trình duyệt).
+Hoặc đổi trực tiếp trong tab **Cầu nối** (lưu vào `localStorage` của trình duyệt). Khi máy chủ đã
+cấu hình cầu nối dùng chung, web tự chuyển sang `/zalo-bridge` và lấy token qua `/api/auth/bridge`.
 
 Nếu cầu nối đặt `ZALO_BRIDGE_TOKEN`, cấu hình thêm `VITE_ZALO_BRIDGE_TOKEN` hoặc
-`localStorage["umbo-zalo-bridge-token"]` rồi tải lại trang.
+`localStorage["umbo-zalo-bridge-token"]` rồi tải lại trang (không cần khi dùng cầu nối trên máy chủ).
 
 ### Cấp quyền lần đầu
 
@@ -139,8 +152,10 @@ Nếu cầu nối đặt `ZALO_BRIDGE_TOKEN`, cấu hình thêm `VITE_ZALO_BRIDG
 ## 5. Luồng dữ liệu
 
 ```
-Zalo (điện thoại/Web) ⇄ zca-js listener ⇄ apps/zalo-bridge
-                                           │ HTTP + SSE (127.0.0.1)
+Zalo (điện thoại/Web) ⇄ zca-js listener ⇄ apps/zalo-bridge (VPS)
+                                           │ HTTP + SSE (127.0.0.1:4321)
+                                           ▼
+                                  nginx /zalo-bridge/* (HTTPS cùng tên miền)
                                            ▼
                                   M32 /zalo-hub (React)
                                            │
@@ -183,15 +198,17 @@ Các action phân công/ca làm kiểm tra quyền trong cả store và UI.
 
 ## 7. Bảo mật & rủi ro
 
-- Cầu nối bind `127.0.0.1`; CORS chỉ chấp nhận `localhost` / `127.0.0.1` / `[::1]`.
-- Cookie Zalo nằm trong `.data/sessions` trên máy chạy cầu nối, không nằm trong bundle hay localStorage.
-- Không commit `.data/`; sao lưu cẩn thận vì tệp phiên tương đương quyền đăng nhập.
+- Cầu nối dùng chung bind `127.0.0.1` trên VPS; chỉ nginx (HTTPS cùng tên miền) chuyển tiếp
+  `/zalo-bridge/*`. Mọi request phải kèm `X-Bridge-Token`; token chỉ cấp cho phiên đăng nhập có
+  quyền xem M32 qua `/api/auth/bridge`, không nhúng vào bundle.
+- Cookie Zalo nằm trong thư mục dữ liệu của cầu nối (`ZALO_BRIDGE_DATA_DIR`, mặc định
+  `/var/lib/umbo-zalo` khi chạy trên máy chủ), không nằm trong bundle hay localStorage.
+- Không commit dữ liệu cầu nối; sao lưu cẩn thận vì tệp phiên tương đương quyền đăng nhập.
 - zca-js **không phải API chính thức**. Zalo có thể yêu cầu xác minh, cảnh báo hoặc khoá tài khoản.
   Không dùng để spam, không đăng nhập tài khoản không thuộc quyền quản lý.
-- Không mở cầu nối qua tunnel/Internet. Nếu buộc phải đổi host, đặt `ZALO_BRIDGE_TOKEN` và hiểu rõ
-  phạm vi rò rỉ.
-- Trang web chỉ chặn quyền phía client; triển khai nhiều người dùng thật cần xác thực và phân quyền
-  phía máy chủ (hiện là prototype localStorage).
+- Chạy trên máy chủ nghĩa là phiên Zalo được tạo từ IP máy chủ — rủi ro bị Zalo cảnh báo cao hơn
+  chạy trên máy cá nhân. Cân nhắc dùng tài khoản phụ hoặc chấp nhận rủi ro trước khi kết nối.
+- Trang web chỉ chặn quyền phía client; token cầu nối là ranh giới thật ở phía máy chủ.
 
 ## 8. Kiểm thử chấp nhận
 
@@ -207,7 +224,9 @@ Các action phân công/ca làm kiểm tra quyền trong cả store và UI.
 9. Thêm ca làm → tab Nhân viên hiển thị “Đang trực” đúng khung giờ.
 10. Nhân viên chat có ca cho kênh, thử gửi ngoài giờ → ô soạn khoá, báo “Ngoài ca làm”; trong giờ gửi được.
 11. **Ngắt** kênh → phiên và bộ đệm biến mất, quét lại được.
-12. `npm run build` trong `apps/web` → PASS (TypeScript strict).
+12. Đăng nhập **Quản lý kênh Zalo** trên một máy khác → M32 thấy cầu nối dùng chung trực tuyến,
+    không cần cài gì trên máy đó, và quét QR kết nối được kênh mới.
+13. `npm run build` trong `apps/web` → PASS (TypeScript strict).
 
 ## 9. Giới hạn đã biết
 
@@ -215,4 +234,5 @@ Các action phân công/ca làm kiểm tra quyền trong cả store và UI.
 - Phân công/ca làm chưa đồng bộ giữa nhiều máy; mỗi trình duyệt giữ bản riêng.
 - Lịch sử phụ thuộc Zalo và thao tác xác nhận trên điện thoại; không phải kho lưu trữ vĩnh viễn.
 - Chưa có thông báo đẩy khi tab đóng; chỉ cập nhật khi trang mở và SSE còn sống.
-- Chưa hỗ trợ nhiều cầu nối/lb; mỗi máy một cầu nối là mô hình hiện tại.
+- Một cầu nối dùng chung cho cả công ty; chưa hỗ trợ nhiều cầu nối/load-balancing. Cầu nối cục bộ
+  trên từng máy vẫn chạy được nếu máy chủ không đặt `ZALO_BRIDGE_URL`.

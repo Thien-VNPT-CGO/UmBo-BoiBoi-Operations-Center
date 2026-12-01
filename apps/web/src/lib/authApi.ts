@@ -137,4 +137,11 @@ export const authApi = {
     request<{ users: User[]; credentials: Record<string, true>; totp: Record<string, ApiTotpStatus> }>("/users"),
 
   syncUsers: (users: User[]) => post<{ users: User[] }>("/users/sync", { users }),
+
+  /**
+   * Cấu hình cầu nối Zalo dùng chung (chạy trên máy chủ, sau HTTPS).
+   * Chỉ trả về khi phiên hợp lệ và tài khoản được xem M32.
+   */
+  bridgeConfig: () =>
+    request<{ baseUrl: string | null; token: string | null }>("/bridge"),
 };

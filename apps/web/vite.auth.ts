@@ -25,6 +25,7 @@ import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from "no
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { defaultGrantsForRole } from "./src/lib/rbac";
 
 declare const process: { env: Record<string, string | undefined> };
 
@@ -106,6 +107,13 @@ interface AuthConfig {
   dir: string;
   setupToken: string;
   cookieSecure: boolean;
+  /**
+   * Cầu nối Zalo dùng chung (chạy trên máy chủ, sau HTTPS). Để trống thì trình
+   * duyệt dùng cầu nối cục bộ `http://127.0.0.1:4321` như trước.
+   */
+  bridgeUrl: string;
+  /** Token của cầu nối dùng chung; chỉ trả cho phiên hợp lệ có quyền xem M32. */
+  bridgeToken: string;
 }
 
 interface ProxyRequest {
@@ -626,6 +634,8 @@ function readConfig(mode: string, envDir: string, root: string): AuthConfig {
     dir,
     setupToken: env.AUTH_SETUP_TOKEN?.trim() || "",
     cookieSecure: env.AUTH_COOKIE_SECURE === "1" || env.AUTH_COOKIE_SECURE === "true",
+    bridgeUrl: env.ZALO_BRIDGE_URL?.trim().replace(/\/+$/, "") || "",
+    bridgeToken: env.ZALO_BRIDGE_TOKEN?.trim() || "",
   };
 }
 
@@ -656,7 +666,7 @@ function setupTokenFor(config: AuthConfig): string {
 
 export function authServer(): Plugin {
   let state: AuthState = {
-    config: { dir: "", setupToken: "", cookieSecure: false },
+    config: { dir: "", setupToken: "", cookieSecure: false, bridgeUrl: "", bridgeToken: "" },
     db: emptyDb(),
     file: "",
     enrollDrafts: new Map(),
@@ -1257,6 +1267,34 @@ export function authServer(): Plugin {
         return;
       }
       await handleUsers(req, res, lookup);
+      return;
+    }
+
+    /**
+     * Cấu hình cầu nối Zalo dùng chung.
+     *
+     * Cầu nối giữ phiên Zalo nên không thể để trình duyệt tự gọi nếu chạy sau
+     * HTTPS: trình duyệt chặn gọi HTTP nội bộ/LAN. Máy chủ trả địa chỉ tương đối
+     * cùng nguồn (vd `/zalo-bridge`) + token cho tài khoản đã đăng nhập và được
+     * xem M32; người không có quyền không lấy được token.
+     */
+    if (method === "GET" && path === "/bridge") {
+      const lookup = sessionOf(db, req);
+      if (!lookup) {
+        sendJson(res, 401, { ok: false, error: "Phiên đăng nhập đã hết hạn. Đăng nhập lại." });
+        return;
+      }
+      const grants = lookup.user.grants ?? defaultGrantsForRole(lookup.user.role);
+      const canUseHub = isAdmin(lookup.user) || grants.modules.includes("M32");
+      if (!canUseHub) {
+        sendJson(res, 403, { ok: false, error: "Tài khoản không có quyền dùng hộp thư Zalo." });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        baseUrl: state.config.bridgeUrl || null,
+        token: state.config.bridgeUrl ? state.config.bridgeToken || null : null,
+      });
       return;
     }
 

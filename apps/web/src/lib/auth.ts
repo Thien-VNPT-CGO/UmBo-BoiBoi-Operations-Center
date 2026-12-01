@@ -10,6 +10,17 @@
 /** Email của tài khoản quản trị gốc (mật khẩu do người triển khai đặt lần đầu). */
 export const DEFAULT_ADMIN_EMAIL = "admin@umbomilk.local";
 
+/**
+ * Miền email nội bộ dùng cho mọi tài khoản nhân sự do quản trị cấp.
+ *
+ * Quản trị chỉ nhập phần tên trước dấu `@`; hệ thống tự ghép đuôi miền này để
+ * mọi tài khoản mới đều nằm trong cùng một miền công ty.
+ */
+export const COMPANY_EMAIL_DOMAIN = "umbomilk.boiboi.vn";
+
+/** Đuôi email mặc định, kèm dấu `@` để ghép trực tiếp. */
+export const COMPANY_EMAIL_SUFFIX = `@${COMPANY_EMAIL_DOMAIN}`;
+
 export const PASSWORD_MIN_LENGTH = 8;
 
 export const LAST_EMAIL_KEY = "umbo-last-email";
@@ -86,4 +97,30 @@ export function purgeLegacyAuthStorage(): void {
 
 export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
+}
+
+/**
+ * Lấy phần tên đăng nhập trước dấu `@`.
+ *
+ * Người dùng có thể dán cả email công ty; hàm này bỏ miền đã nhập để tránh
+ * ghép đuôi miền hai lần.
+ */
+export function emailLocalPart(value: string): string {
+  return normalizeEmail(value).split("@")[0].trim();
+}
+
+/** Ghép tên đăng nhập với đuôi email công ty mặc định. */
+export function companyEmail(localPart: string): string {
+  const local = emailLocalPart(localPart);
+  return local ? `${local}${COMPANY_EMAIL_SUFFIX}` : "";
+}
+
+/** Kiểm tra tên đăng nhập: chữ thường, số, chấm, gạch dưới, gạch nối. */
+export function emailLocalPartValid(localPart: string): boolean {
+  return /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/.test(emailLocalPart(localPart));
+}
+
+/** Email đã thuộc đúng miền công ty chưa. */
+export function isCompanyEmail(email: string): boolean {
+  return normalizeEmail(email).endsWith(COMPANY_EMAIL_SUFFIX);
 }

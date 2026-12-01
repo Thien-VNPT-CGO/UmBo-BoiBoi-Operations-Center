@@ -11,7 +11,7 @@ import { useApp } from "../store/AppStore";
 import { useAuth } from "../store/AuthStore";
 import { PasswordStrength } from "../components/PasswordStrength";
 import {
-  DEFAULT_ADMIN_EMAIL,
+  COMPANY_EMAIL_SUFFIX, DEFAULT_ADMIN_EMAIL,
 } from "../lib/auth";
 import { formatSecret, otpauthUri, TOTP_PERIOD } from "../lib/totp";
 import { cn } from "../lib/utils";
@@ -539,13 +539,22 @@ function SignInView({ onForgot }: { onForgot: () => void }) {
       />
 
       <form className="mt-6 space-y-4" onSubmit={submit} noValidate>
-        <Field id="login-email" label="Email công ty" icon={AtSign}>
+        <Field
+          id="login-email"
+          label="Email công ty"
+          icon={AtSign}
+          hint={
+            <p className="mt-1 text-[0.62rem] text-muted">
+              Tài khoản nhân sự dùng đuôi <strong className="font-medium text-ink-2">{COMPANY_EMAIL_SUFFIX}</strong>.
+            </p>
+          }
+        >
           <input
             id="login-email"
             type="email"
             value={email}
             onChange={(event) => setEmail(event.target.value)}
-            placeholder="ten.nhanvien@umbomilk.vn"
+            placeholder="ten.nhanvien@umbomilk.boiboi.vn"
             autoComplete="username"
             autoFocus
             disabled={busy}

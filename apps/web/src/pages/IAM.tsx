@@ -16,6 +16,9 @@ import {
 } from "../lib/rbac";
 import { permissionMatrix } from "../data/permissions";
 import { modules } from "../data/modules";
+import {
+  COMPANY_EMAIL_SUFFIX, companyEmail, emailLocalPart, emailLocalPartValid,
+} from "../lib/auth";
 import { actionLabel, cn, resultLabel, timeAgo } from "../lib/utils";
 import type { Grants, User } from "../lib/types";
 
@@ -135,11 +138,17 @@ export default function IAM() {
       addToast({ title: "Thiếu họ tên", body: "Nhập họ tên nhân sự trước khi cấp tài khoản.", severity: "P2", route: "/iam" });
       return;
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
-      addToast({ title: "Email không hợp lệ", body: "Dùng email công ty, ví dụ ten.nhanvien@umbomilk.vn.", severity: "P2", route: "/iam" });
+    if (!emailLocalPartValid(form.email)) {
+      addToast({
+        title: "Tên đăng nhập chưa hợp lệ",
+        body: `Chỉ dùng chữ thường, số, dấu chấm, gạch dưới hoặc gạch nối. Hệ thống tự thêm ${COMPANY_EMAIL_SUFFIX}.`,
+        severity: "P2",
+        route: "/iam",
+      });
       return;
     }
-    if (state.users.some((u) => u.email.toLowerCase() === form.email.trim().toLowerCase())) {
+    const email = companyEmail(form.email);
+    if (state.users.some((u) => u.email.toLowerCase() === email)) {
       addToast({ title: "Email đã tồn tại", body: "Mỗi tài khoản phải có email riêng; không dùng chung tài khoản.", severity: "P2", route: "/iam" });
       return;
     }
@@ -152,7 +161,7 @@ export default function IAM() {
     const user: User = {
       id: `U-${String(n).padStart(3, "0")}`,
       name: form.name.trim(),
-      email: form.email.trim().toLowerCase(),
+      email,
       role: form.role,
       branch: roleDef(form.role).scope,
       mfa: form.mfa,
@@ -631,12 +640,26 @@ export default function IAM() {
           </div>
           <div>
             <label className="text-[0.68rem] font-semibold text-ink-2">Email công ty</label>
-            <input
-              value={form.email}
-              onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
-              placeholder="ten.nhanvien@umbomilk.vn"
-              className="mt-1 h-9 w-full rounded-lg border border-line bg-surface-2 px-3 text-[0.76rem] text-ink outline-none placeholder:text-muted focus:border-brand"
-            />
+            <div className="mt-1 flex h-9 items-stretch overflow-hidden rounded-lg border border-line bg-surface-2 focus-within:border-brand">
+              <input
+                value={form.email}
+                onChange={(e) => setForm((f) => ({ ...f, email: emailLocalPart(e.target.value).replace(/\s+/g, "") }))}
+                placeholder="ten.nhanvien"
+                autoComplete="off"
+                spellCheck={false}
+                className="h-full min-w-0 flex-1 border-0 bg-transparent px-3 text-[0.76rem] text-ink outline-none placeholder:text-muted"
+              />
+              <span
+                className="flex shrink-0 select-none items-center border-l border-line bg-surface-3 px-2.5 font-mono text-[0.68rem] font-medium text-muted"
+                title={`Đuôi email mặc định của hệ thống: ${COMPANY_EMAIL_SUFFIX}`}
+              >
+                {COMPANY_EMAIL_SUFFIX}
+              </span>
+            </div>
+            <p className="mt-1 text-[0.62rem] leading-relaxed text-muted">
+              Chỉ nhập phần tên trước dấu @. Tài khoản sẽ đăng nhập bằng{" "}
+              <strong className="text-ink-2">{companyEmail(form.email) || `ten.nhanvien${COMPANY_EMAIL_SUFFIX}`}</strong>.
+            </p>
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
             <div>

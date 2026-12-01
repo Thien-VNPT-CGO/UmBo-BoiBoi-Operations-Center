@@ -8,6 +8,12 @@ import { zaloProxy } from "./vite.zalo";
 export default defineConfig({
   plugins: [react(), tailwindcss(), haravanProxy(), ocrProxy(), zaloProxy()],
   server: { port: 5173 },
+  // Ban chay tren VPS (systemd + nginx): `vite preview` chi phuc vu host trong
+  // danh sach duoi day, neu khong se tra 403 "Blocked request. This host ...".
+  preview: {
+    port: 4173,
+    allowedHosts: ["operations-center-umbomilk-boiboi.duckdns.org", ".duckdns.org"],
+  },
   build: {
     rollupOptions: {
       output: {

@@ -744,6 +744,26 @@ textarea.input, .textarea { height: auto; padding: 0.65rem 0.8rem; resize: verti
   cursor: pointer;
 }
 .zw-icon-btn:hover { background: var(--zw-hover); color: var(--zw-blue); }
+/* Nút biểu tượng đặt display nên phải tự khai báo ẩn/hiện (không dựa vào .hidden của Tailwind) */
+@media (min-width: 1024px) {
+  .zw-chat-head .zw-back { display: none; }
+}
+.zw-call-btn { display: none; }
+.zw-offshift { display: none; }
+@media (min-width: 640px) {
+  .zw-call-btn { display: grid; }
+  .zw-offshift { display: inline-flex; }
+}
+.zw-info-head .zw-back { display: none; }
+@media (max-width: 1279px) {
+  .zw-info-head .zw-back { display: grid; }
+}
+/* Màn hình cảm ứng: không giữ trạng thái hover trên tin nhắn/danh sách */
+@media (hover: none) {
+  .zw-msg-row:hover,
+  .zw-conv:hover { background: transparent; }
+  .zw-conv.is-active:hover { background: var(--zw-active); }
+}
 .zw-status-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 600; }
 .zw-status-chip.is-ok { background: color-mix(in srgb, var(--ok) 14%, transparent); color: var(--ok); }
 .zw-status-chip.is-warn { background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); }

@@ -203,6 +203,15 @@ export default function ZaloHub() {
   const [backfillNote, setBackfillNote] = useState("");
   /** Ô chọn tệp ẩn của nút “Đính kèm”. */
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  /** Ô soạn tin, tự giãn theo nội dung như Zalo. */
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(132, el.scrollHeight)}px`;
+  }, [draft, selectedId]);
   const [qrOpen, setQrOpen] = useState(false);
   const [shiftOpen, setShiftOpen] = useState(false);
   const [editingShift, setEditingShift] = useState<ZaloShift | null>(null);
@@ -1271,7 +1280,7 @@ export default function ZaloHub() {
               <>
                 <div className="zw-chat-head flex items-center">
                   <button
-                    className="zw-icon-btn zw-back lg:hidden"
+                    className="zw-icon-btn zw-back"
                     onClick={() => { setSelectedId(null); setShowInfo(false); }}
                     aria-label="Quay lại danh sách khách"
                     title="Quay lại danh sách khách"
@@ -1299,7 +1308,7 @@ export default function ZaloHub() {
                       onRemove={() => zaloUnassign(selected.id)}
                     />
                     {canReply && !onShift && (
-                      <span className="zw-status-chip is-warn hidden sm:inline-flex"><Clock size={10} /> Ngoài ca</span>
+                      <span className="zw-status-chip zw-offshift is-warn"><Clock size={10} /> Ngoài ca</span>
                     )}
                     {canReply && (
                       <TypingIndicator
@@ -1322,7 +1331,7 @@ export default function ZaloHub() {
                       </button>
                       <span className="zw-head-sep" aria-hidden />
                       <button
-                        className="zw-icon-btn hidden sm:grid"
+                        className="zw-icon-btn zw-call-btn"
                         title="Gọi thoại Zalo"
                         onClick={() => addToast({
                           title: "Gọi thoại trên Zalo",
@@ -1334,7 +1343,7 @@ export default function ZaloHub() {
                         <Phone size={16} />
                       </button>
                       <button
-                        className="zw-icon-btn hidden sm:grid"
+                        className="zw-icon-btn zw-call-btn"
                         title="Gọi video Zalo"
                         onClick={() => addToast({
                           title: "Gọi video trên Zalo",
@@ -1534,9 +1543,10 @@ export default function ZaloHub() {
                   )}
                   <div className="zw-compose-box">
                     <textarea
+                      ref={composerRef}
                       className="zw-input"
                       rows={1}
-                      placeholder={!canReply ? "Thiếu quyền trả lời hội thoại" : !onShift ? "Ngoài ca làm — không thể gửi tin" : replyTo ? `Trả lời ${replyTo.senderName}…` : `Nhắn cho ${selected.name}…`}
+                      placeholder={!canReply ? "Thiếu quyền trả lời hội thoại" : !onShift ? "Ngoài ca làm — không thể gửi tin" : replyTo ? `Trả lời ${replyTo.senderName}…` : isMobile ? "Nhắn tin…" : `Nhắn cho ${selected.name}…`}
                       value={draft}
                       disabled={!canSendNow}
                       onChange={(e) => handleDraft(e.target.value)}
@@ -1589,7 +1599,7 @@ export default function ZaloHub() {
             <div className={cn("zw-info", showInfo && "is-open")}>
               <div className="zw-info-head">
                 <button
-                  className="zw-icon-btn zw-back xl:hidden"
+                  className="zw-icon-btn zw-back"
                   onClick={() => setShowInfo(false)}
                   aria-label="Quay lại hội thoại"
                   title="Quay lại hội thoại"

@@ -4,7 +4,7 @@ import { cn } from "../../lib/utils";
 
 interface ChatToolbarProps {
   disabled: boolean;
-  onAddImage: (file: File) => void;
+  onAddImage: (files: File[]) => void;
   onAddSticker: (stickerId: string) => void;
   onOpenEmoji: () => void;
   onOpenAttachment: () => void;
@@ -29,11 +29,10 @@ export function ChatToolbar({
 
   const handleImageChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-      if (!file.type.startsWith("image/")) return;
-      onAddImage(file);
+      const files = Array.from(e.target.files ?? []).filter((item) => item.type.startsWith("image/"));
       e.target.value = "";
+      if (files.length === 0) return;
+      onAddImage(files);
     },
     [onAddImage],
   );
@@ -64,13 +63,14 @@ export function ChatToolbar({
 
       <label
         className={cn("zw-tool-btn", disabled && "is-disabled")}
-        title="Gửi ảnh từ máy"
+        title="Gửi ảnh từ máy (chọn được nhiều ảnh)"
         aria-label="Gửi ảnh"
       >
         <input
           ref={imageInputRef}
           type="file"
           accept="image/*"
+          multiple
           hidden
           disabled={disabled}
           onChange={handleImageChange}

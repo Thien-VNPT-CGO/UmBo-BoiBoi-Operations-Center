@@ -71,6 +71,8 @@ Thiếu quyền, thao tác bị chặn kèm toast và ghi audit `permission.deni
   - trích dẫn, ảnh, video, thoại, nhãn dán, tệp, liên kết, vị trí, danh thiếp, thông báo hệ thống;
   - rê chuột lên tin nhắn: thanh tác vụ **Trả lời · Cảm xúc nhanh · Thu hồi · Tuỳ chọn**;
   - bấm ảnh mở **trình xem ảnh toàn màn hình** (mũi tên ←/→, dải ảnh thu nhỏ, Ctrl+lăn để phóng to);
+  - chọn được **nhiều ảnh một lần**; từ 2 ảnh liên tiếp trở lên được gom thành lưới ảnh gọn (như album
+    Zalo) để khung chat không bị trôi tin, ảnh lẻ vẫn hiển thị như cũ;
   - chuột phải: 6 cảm xúc nhanh, trả lời, sao chép, xem/tải ảnh, ghim tin, thu hồi, xoá khỏi máy;
   - đầu khung chat: tìm tin trong hội thoại, dải tin đã ghim, gọi thoại/video (chỉ nhắc mở app Zalo), ẩn/hiện cột thông tin;
   - ô soạn tin Enter để gửi, Shift+Enter xuống dòng, gửi trạng thái đang nhập, gửi ảnh và tệp thật qua cầu nối (tối đa 8 MB).

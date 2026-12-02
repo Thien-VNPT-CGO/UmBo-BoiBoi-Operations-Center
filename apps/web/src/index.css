@@ -1165,6 +1165,39 @@ textarea.input, .textarea { height: auto; padding: 0.65rem 0.8rem; resize: verti
 /* Bong bóng ảnh: ảnh trần, bấm để mở trình xem ảnh */
 .zw-attach-image { display: block; max-width: 100%; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
 .zw-attach-image img { display: block; max-width: 100%; max-height: 260px; border-radius: 13px; object-fit: cover; }
+
+/* Cụm ảnh liên tiếp: lưới nhỏ để nhiều ảnh không chiếm hết khung chat */
+.zw-album {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  width: min(300px, 66vw);
+  max-width: 100%;
+}
+.zw-album.is-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.zw-album-item {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  aspect-ratio: 1;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: var(--zw-hover);
+  cursor: zoom-in;
+}
+.zw-album-item img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.zw-album-more {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(9, 14, 22, 0.55);
+  color: #fff;
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
 .zw-info-media { width: 100%; }
 .zw-info-thumb { overflow: hidden; aspect-ratio: 1; padding: 0; border: 0; border-radius: 8px; background: var(--zw-hover); cursor: pointer; }
 .zw-info-thumb img { width: 100%; height: 100%; object-fit: cover; transition: transform 0.15s ease; }

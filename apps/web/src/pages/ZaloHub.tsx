@@ -62,6 +62,15 @@ interface StaffOption {
   role: string;
 }
 
+/** Cụm ảnh liên tiếp được gom lại để hiển thị gọn như album Zalo. */
+interface ImageAlbum {
+  leadId: string;
+  images: ZaloAttachment[];
+  time: number;
+  /** Số tin nhắn ảnh trong cụm (mỗi tin thường là một ảnh). */
+  messageCount: number;
+}
+
 function formatBytes(size?: number) {
   if (!size || size <= 0) return "";
   if (size < 1024) return `${size} B`;
@@ -467,6 +476,57 @@ export default function ZaloHub() {
     : [];
   const msgLimit = selected && msgView.id === selected.id ? msgView.limit : MESSAGE_PAGE;
 
+  /**
+   * Gom các tin chỉ có ảnh, liên tiếp, cùng người gửi (trong 2 phút) thành một cụm.
+   * Zalo gửi mỗi ảnh thành một tin riêng, gom lại giúp khung chat gọn và không bị
+   * trôi mất tin nhắn khi khách hoặc sale gửi nhiều ảnh một lúc.
+   */
+  const albums = useMemo(() => {
+    const byMessage = new Map<string, ImageAlbum>();
+    const followers = new Set<string>();
+    const isAlbumImage = (message: ZaloMessage) => (
+      message.kind !== "system"
+      && !message.text.trim()
+      && message.attachments.length > 0
+      && message.attachments.every((attachment) => attachment.kind === "image")
+    );
+
+    let index = 0;
+    while (index < messages.length) {
+      const lead = messages[index];
+      if (!isAlbumImage(lead)) {
+        index += 1;
+        continue;
+      }
+      const group: ZaloMessage[] = [lead];
+      let cursor = index + 1;
+      while (cursor < messages.length) {
+        const next = messages[cursor];
+        const previous = group[group.length - 1];
+        if (!isAlbumImage(next)) break;
+        if (next.senderId !== lead.senderId || next.isSelf !== lead.isSelf) break;
+        if (next.ts - previous.ts > 2 * 60_000) break;
+        if (dayKey(next.ts) !== dayKey(lead.ts)) break;
+        group.push(next);
+        cursor += 1;
+      }
+      if (group.length >= 2) {
+        const album: ImageAlbum = {
+          leadId: lead.id,
+          images: group.flatMap((message) => message.attachments),
+          time: group[group.length - 1].ts,
+          messageCount: group.length,
+        };
+        for (const message of group) byMessage.set(message.id, album);
+        for (const message of group.slice(1)) followers.add(message.id);
+        index = cursor;
+      } else {
+        index += 1;
+      }
+    }
+    return { byMessage, followers };
+  }, [messages]);
+
   /** Toàn bộ ảnh trong hội thoại — dùng cho trình xem ảnh kiểu Zalo (chuyển trái/phải). */
   const galleryItems = useMemo<ImageViewerItem[]>(() => messages.flatMap((message) =>
     message.attachments
@@ -860,9 +920,12 @@ export default function ZaloHub() {
     img.src = url;
   });
 
-  /** Gửi ảnh/tệp thật qua cầu nối (zca-js tải lên Zalo). */
-  const sendAttachment = async (file: File) => {
-    if (!selected) return;
+  /**
+   * Gửi ảnh/tệp thật qua cầu nối (zca-js tải lên Zalo). Khi chọn nhiều ảnh, gửi lần
+   * lượt từng ảnh; giao diện tự gom các ảnh liên tiếp thành một cụm cho gọn.
+   */
+  const sendAttachments = async (files: File[]) => {
+    if (!selected || files.length === 0 || uploadingFile) return;
     if (!canSendNow) {
       addToast({
         title: "Chưa gửi được tệp",
@@ -872,40 +935,75 @@ export default function ZaloHub() {
       });
       return;
     }
-    if (file.size > 8 * 1024 * 1024) {
-      addToast({ title: "Tệp quá lớn", body: "Cầu nối chỉ gửi được tệp tối đa 8 MB.", severity: "P2", route: "/zalo-hub" });
-      return;
-    }
-    setUploadingFile(true);
-    try {
-      const isImage = file.type.startsWith("image/");
-      const [dataBase64, meta] = await Promise.all([fileToBase64(file), makeThumb(file)]);
-      await bridgeSendAttachment({
-        accountId: selected.accountId,
-        threadId: selected.threadId,
-        threadType: selected.threadType,
-        fileName: file.name,
-        mime: file.type || "application/octet-stream",
-        dataBase64,
-        thumbBase64: meta.thumb,
-        width: meta.width || undefined,
-        height: meta.height || undefined,
-        kind: isImage ? "image" : "file",
-      });
-      addToast({ title: isImage ? "Đã gửi ảnh" : "Đã gửi tệp", body: file.name, severity: "P3", route: "/zalo-hub" });
-    } catch (error) {
+    const tooLarge = files.filter((file) => file.size > 8 * 1024 * 1024);
+    const queue = files.filter((file) => file.size <= 8 * 1024 * 1024);
+    if (tooLarge.length > 0) {
       addToast({
-        title: "Không gửi được tệp",
-        body: error instanceof Error ? error.message : "Cầu nối chưa xử lý được tệp này.",
+        title: tooLarge.length === 1 ? "Tệp quá lớn" : `${tooLarge.length} tệp quá lớn`,
+        body: "Cầu nối chỉ gửi được tệp tối đa 8 MB nên các tệp này đã bị bỏ qua.",
         severity: "P2",
         route: "/zalo-hub",
       });
+    }
+    if (queue.length === 0) return;
+
+    setUploadingFile(true);
+    let sentImages = 0;
+    let sentFiles = 0;
+    const failed: string[] = [];
+    try {
+      for (const file of queue) {
+        try {
+          const isImage = file.type.startsWith("image/");
+          const [dataBase64, meta] = await Promise.all([fileToBase64(file), makeThumb(file)]);
+          await bridgeSendAttachment({
+            accountId: selected.accountId,
+            threadId: selected.threadId,
+            threadType: selected.threadType,
+            fileName: file.name,
+            mime: file.type || "application/octet-stream",
+            dataBase64,
+            thumbBase64: meta.thumb,
+            width: meta.width || undefined,
+            height: meta.height || undefined,
+            kind: isImage ? "image" : "file",
+          });
+          if (isImage) sentImages += 1;
+          else sentFiles += 1;
+        } catch {
+          failed.push(file.name);
+        }
+      }
     } finally {
       setUploadingFile(false);
     }
+
+    const sentTotal = sentImages + sentFiles;
+    if (sentTotal > 0) {
+      const imagePart = sentImages > 0 ? `${sentImages} ảnh` : "";
+      const filePart = sentFiles > 0 ? `${sentFiles} tệp` : "";
+      addToast({
+        title: sentTotal === 1
+          ? (sentImages === 1 ? "Đã gửi ảnh" : "Đã gửi tệp")
+          : `Đã gửi ${sentTotal} tệp`,
+        body: sentTotal === 1
+          ? queue.find((file) => !failed.includes(file.name))?.name ?? ""
+          : [imagePart, filePart].filter(Boolean).join(" · "),
+        severity: "P3",
+        route: "/zalo-hub",
+      });
+    }
+    if (failed.length > 0) {
+      addToast({
+        title: failed.length === 1 ? "Không gửi được tệp" : `Không gửi được ${failed.length} tệp`,
+        body: failed.join(", "),
+        severity: "P2",
+        route: "/zalo-hub",
+      });
+    }
   };
 
-  const handleAddImage = (file: File) => { void sendAttachment(file); };
+  const handleAddImage = (files: File[]) => { void sendAttachments(files); };
 
   const handleAddSticker = (_stickerId: string) => {
     addToast({
@@ -1467,13 +1565,24 @@ export default function ZaloHub() {
                         </div>
                       )}
                       {messages.map((message, index) => {
+                        const album = albums.byMessage.get(message.id);
+                        // Các tin ảnh phía sau đã nằm trong cụm của tin đầu: không vẽ riêng.
+                        if (album && album.leadId !== message.id) return null;
                         const previous = index > 0 ? messages[index - 1] : null;
                         const next = index < messages.length - 1 ? messages[index + 1] : null;
                         const showDay = !previous || dayKey(previous.ts) !== dayKey(message.ts);
                         const sameSender = previous && previous.senderId === message.senderId && message.ts - previous.ts < 5 * 60_000;
-                        const nextInGroup = Boolean(next && next.senderId === message.senderId
-                          && next.ts - message.ts < 5 * 60_000
-                          && dayKey(next.ts) === dayKey(message.ts));
+                        const nextInGroup = album
+                          ? (() => {
+                              const after = messages[index + album.messageCount];
+                              return Boolean(after
+                                && after.senderId === message.senderId
+                                && after.ts - message.ts < 5 * 60_000
+                                && dayKey(after.ts) === dayKey(message.ts));
+                            })()
+                          : Boolean(next && next.senderId === message.senderId
+                              && next.ts - message.ts < 5 * 60_000
+                              && dayKey(next.ts) === dayKey(message.ts));
                         const messageReactions = reactionsByMessage[message.id] ?? [];
                         const isSelf = message.isSelf;
                         const status = message.status ?? (isSelf ? "read" : undefined);
@@ -1499,6 +1608,7 @@ export default function ZaloHub() {
                             )}
                             <MessageBubble
                               message={message}
+                              album={album}
                               compact={Boolean(sameSender && !showDay)}
                               groupEnd={!nextInGroup}
                               threadType={selected.threadType}
@@ -1600,11 +1710,12 @@ export default function ZaloHub() {
                     <input
                       ref={fileInputRef}
                       type="file"
+                      multiple
                       className="hidden"
                       onChange={(event) => {
-                        const file = event.target.files?.[0];
+                        const files = Array.from(event.target.files ?? []);
                         event.target.value = "";
-                        if (file) void sendAttachment(file);
+                        if (files.length > 0) void sendAttachments(files);
                       }}
                     />
                     <ChatToolbar
@@ -2228,8 +2339,8 @@ function QuickReactions({ onPick }: { onPick: (emoji: string) => void }) {
   );
 }
 
-function MessageBubble({ message, compact, groupEnd, threadType, conversationName, actions, onOpenImage }: {
-  message: ZaloMessage; compact: boolean; groupEnd: boolean; threadType: "user" | "group"; conversationName: string;
+function MessageBubble({ message, album, compact, groupEnd, threadType, conversationName, actions, onOpenImage }: {
+  message: ZaloMessage; album?: ImageAlbum; compact: boolean; groupEnd: boolean; threadType: "user" | "group"; conversationName: string;
   actions?: React.ReactNode; onOpenImage?: (url?: string) => void;
 }) {
   const self = message.isSelf;
@@ -2237,6 +2348,12 @@ function MessageBubble({ message, compact, groupEnd, threadType, conversationNam
     && !message.text
     && message.attachments.length > 0
     && message.attachments.every((a) => a.kind === "image" || a.kind === "video" || a.kind === "sticker");
+  const imageAttachments = message.attachments.filter((attachment) => attachment.kind === "image");
+  // Một tin có nhiều ảnh (album từ Zalo) cũng hiển thị thành lưới gọn.
+  const albumImages = album?.images ?? (imageAttachments.length > 1 && imageAttachments.length === message.attachments.length
+    ? imageAttachments
+    : null);
+  const displayedAt = album ? new Date(album.time).toISOString() : message.at;
   return (
     <div className={cn("zw-msg", self ? "is-self justify-end" : "is-peer justify-start", compact && "is-compact", groupEnd && "is-group-end")}>
       {!self && (
@@ -2262,7 +2379,9 @@ function MessageBubble({ message, compact, groupEnd, threadType, conversationNam
               {message.text && <p style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>{message.text}</p>}
               {message.attachments.length > 0 && (
                 <div className={cn("space-y-1.5", message.text && "mt-1.5")}>
-                  {message.attachments.map((attachment, index) => (
+                  {albumImages ? (
+                    <AlbumGrid images={albumImages} onOpenImage={onOpenImage} />
+                  ) : message.attachments.map((attachment, index) => (
                     <AttachmentView
                       key={`${message.id}-${index}`}
                       attachment={attachment}
@@ -2279,12 +2398,39 @@ function MessageBubble({ message, compact, groupEnd, threadType, conversationNam
               )}
             </>
           )}
-          <p className="zw-bubble-time">{fmtTime(message.at)}</p>
+          <p className="zw-bubble-time">{fmtTime(displayedAt)}</p>
         </div>
         {actions && (
           <div className={cn("zw-msg-actions items-center", self ? "is-self" : "is-peer")}>{actions}</div>
         )}
       </div>
+    </div>
+  );
+}
+
+/** Lưới ảnh gọn cho cụm 2 ảnh trở lên (giống album Zalo). */
+function AlbumGrid({ images, onOpenImage }: { images: ZaloAttachment[]; onOpenImage?: (url?: string) => void }) {
+  const shown = images.slice(0, 4);
+  const extra = images.length - shown.length;
+  return (
+    <div className={cn("zw-album", shown.length === 3 && "is-3")}>
+      {shown.map((attachment, index) => (
+        <button
+          key={`${attachment.url || attachment.thumb || "image"}-${index}`}
+          type="button"
+          className="zw-album-item"
+          onClick={() => onOpenImage?.(attachment.url || attachment.thumb)}
+          title={extra > 0 && index === shown.length - 1 ? `Xem thêm ${extra} ảnh` : "Xem ảnh lớn"}
+        >
+          <img
+            src={attachment.thumb || attachment.url}
+            alt={attachment.title || "Hình ảnh"}
+            referrerPolicy="no-referrer"
+            loading="lazy"
+          />
+          {extra > 0 && index === shown.length - 1 && <span className="zw-album-more">+{extra}</span>}
+        </button>
+      ))}
     </div>
   );
 }

@@ -93,6 +93,42 @@ interface PendingMfa {
   attempts: number;
 }
 
+/**
+ * Phân công hội thoại Zalo — dùng chung cho mọi máy đăng nhập.
+ *
+ * Trước đây cấu hình này chỉ nằm trong `localStorage` của trình duyệt đã phân
+ * công, nên nhân viên chat đăng nhập ở máy khác không thấy hội thoại/tin nhắn.
+ * Lưu ở kho xác thực để mọi tài khoản (admin, quản lý kênh, nhân viên chat)
+ * nhìn thấy cùng một hộp thư.
+ */
+interface StoredZaloAssignment {
+  conversationId: string;
+  staffId: string;
+  staffName: string;
+  at: string;
+  by: string;
+}
+
+interface StoredZaloShift {
+  id: string;
+  staffId: string;
+  staffName: string;
+  accountIds: string[];
+  weekdays: number[];
+  start: string;
+  end: string;
+  note?: string;
+  active: boolean;
+  createdAt: string;
+  createdBy: string;
+}
+
+interface StoredZaloConfig {
+  assignments: Record<string, StoredZaloAssignment>;
+  shifts: StoredZaloShift[];
+  updatedAt: string;
+}
+
 interface AuthDb {
   version: 2;
   users: Record<string, StoredUser>;
@@ -101,6 +137,8 @@ interface AuthDb {
   locks: Record<string, LockState>;
   sessions: Record<string, StoredSession>;
   pending: Record<string, PendingMfa>;
+  /** Cấu hình hộp thư Zalo dùng chung (phân công + ca làm). */
+  zalo: StoredZaloConfig;
 }
 
 interface AuthConfig {
@@ -466,6 +504,7 @@ function emptyDb(): AuthDb {
     locks: {},
     sessions: {},
     pending: {},
+    zalo: { assignments: {}, shifts: [], updatedAt: "" },
   };
 }
 
@@ -477,6 +516,80 @@ function migrateLegacyBootstrapEmail(db: AuthDb): boolean {
     return true;
   }
   return false;
+}
+
+function textOf(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+/** Một phân công hợp lệ tối thiểu phải có hội thoại và nhân viên phụ trách. */
+function normalizeZaloAssignment(raw: unknown): StoredZaloAssignment | null {
+  const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+  if (!record) return null;
+  const conversationId = textOf(record.conversationId);
+  const staffId = textOf(record.staffId);
+  if (!conversationId || !staffId) return null;
+  return {
+    conversationId,
+    staffId,
+    staffName: textOf(record.staffName) || staffId,
+    at: textOf(record.at) || new Date().toISOString(),
+    by: textOf(record.by) || "Hệ thống",
+  };
+}
+
+const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+function normalizeZaloShift(raw: unknown): StoredZaloShift | null {
+  const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+  if (!record) return null;
+  const id = textOf(record.id);
+  const staffId = textOf(record.staffId);
+  if (!id || !staffId) return null;
+  const start = textOf(record.start);
+  const end = textOf(record.end);
+  if (!TIME_PATTERN.test(start) || !TIME_PATTERN.test(end)) return null;
+  const accountIds = Array.isArray(record.accountIds)
+    ? Array.from(new Set(record.accountIds.map(textOf).filter(Boolean))).slice(0, 200)
+    : [];
+  const weekdays = Array.isArray(record.weekdays)
+    ? Array.from(new Set(record.weekdays.filter((day): day is number => typeof day === "number" && day >= 1 && day <= 7))).sort()
+    : [];
+  return {
+    id,
+    staffId,
+    staffName: textOf(record.staffName) || staffId,
+    accountIds,
+    weekdays,
+    start,
+    end,
+    note: textOf(record.note) || undefined,
+    active: record.active !== false,
+    createdAt: textOf(record.createdAt) || new Date().toISOString(),
+    createdBy: textOf(record.createdBy) || "Hệ thống",
+  };
+}
+
+function normalizeZaloConfig(raw: unknown): StoredZaloConfig {
+  const out: StoredZaloConfig = { assignments: {}, shifts: [], updatedAt: "" };
+  const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+  if (!record) return out;
+  const assignments = record.assignments && typeof record.assignments === "object"
+    ? (record.assignments as Record<string, unknown>)
+    : {};
+  for (const rawAssignment of Object.values(assignments)) {
+    if (Object.keys(out.assignments).length >= 20_000) break;
+    const assignment = normalizeZaloAssignment(rawAssignment);
+    if (assignment) out.assignments[assignment.conversationId] = assignment;
+  }
+  if (Array.isArray(record.shifts)) {
+    for (const rawShift of record.shifts.slice(0, 500)) {
+      const shift = normalizeZaloShift(rawShift);
+      if (shift && !out.shifts.some((existing) => existing.id === shift.id)) out.shifts.push(shift);
+    }
+  }
+  out.updatedAt = textOf(record.updatedAt);
+  return out;
 }
 
 function normalizeDb(raw: unknown): AuthDb {
@@ -507,6 +620,7 @@ function normalizeDb(raw: unknown): AuthDb {
   if (parsed.locks && typeof parsed.locks === "object") db.locks = parsed.locks;
   if (parsed.sessions && typeof parsed.sessions === "object") db.sessions = parsed.sessions;
   if (parsed.pending && typeof parsed.pending === "object") db.pending = parsed.pending;
+  db.zalo = normalizeZaloConfig((parsed as { zalo?: unknown }).zalo);
   return db;
 }
 
@@ -539,6 +653,24 @@ function sessionOf(db: AuthDb, req: ProxyRequest): SessionLookup | null {
 function isAdmin(user: StoredUser): boolean {
   if (user.role === "Quản trị hệ thống") return true;
   return Array.isArray(user.grants?.permissions) && user.grants.permissions.includes("iam.manage");
+}
+
+/** Quyền hiệu lực của tài khoản: quyền riêng trước, sau đó tới quyền vai trò. */
+function effectiveGrants(user: StoredUser): { modules: string[]; permissions: string[] } {
+  return user.grants ?? defaultGrantsForRole(user.role);
+}
+
+/** Ai được dùng hộp thư M32 (và nhận token cầu nối dùng chung). */
+function canUseZaloHub(user: StoredUser): boolean {
+  return isAdmin(user) || effectiveGrants(user).modules.includes("M32");
+}
+
+function zaloConfigPayload(db: AuthDb): StoredZaloConfig {
+  return {
+    assignments: db.zalo.assignments,
+    shifts: db.zalo.shifts,
+    updatedAt: db.zalo.updatedAt,
+  };
 }
 
 function sessionPayload(user: StoredUser, record: StoredSession, mustChange: boolean) {
@@ -1232,6 +1364,96 @@ export function authServer(): Plugin {
     sendJson(res, 200, { ok: true, users: Object.values(db.users).map(publicUser) });
   };
 
+  /* ---------------- Hộp thư Zalo dùng chung ---------------- */
+
+  /**
+   * Phân công hội thoại + ca làm Zalo được lưu ở máy chủ để admin, quản lý kênh
+   * và nhân viên chat đăng nhập ở máy nào cũng thấy cùng một cấu hình.
+   */
+  const handleZaloConfigGet = (res: ProxyResponse, current: SessionLookup) => {
+    if (!canUseZaloHub(current.user)) {
+      sendJson(res, 403, { ok: false, error: "Tài khoản không có quyền dùng hộp thư Zalo." });
+      return;
+    }
+    sendJson(res, 200, { ok: true, ...zaloConfigPayload(state.db) });
+  };
+
+  /**
+   * Ghi bản vá phân công/ca làm. Gửi `null` cho một khoá nghĩa là bỏ phân công
+   * hoặc xoá ca. Chỉ người có quyền phân công / xếp ca mới ghi được, nên máy
+   * nhân viên chat chỉ đọc cấu hình dùng chung.
+   */
+  const handleZaloConfigSave = async (req: ProxyRequest, res: ProxyResponse, current: SessionLookup) => {
+    if (!canUseZaloHub(current.user)) {
+      sendJson(res, 403, { ok: false, error: "Tài khoản không có quyền dùng hộp thư Zalo." });
+      return;
+    }
+    const body = await readJson(req);
+    const admin = isAdmin(current.user);
+    const grants = effectiveGrants(current.user);
+    const canAssign = admin
+      || grants.permissions.includes("zalo.inbox.assign")
+      || grants.permissions.includes("zalo.channels.manage");
+    const canShifts = admin || grants.permissions.includes("zalo.shifts.manage");
+
+    if (body.assignments !== undefined && !canAssign) {
+      sendJson(res, 403, { ok: false, error: "Cần quyền “Phân công hội thoại Zalo” để lưu phân công." });
+      return;
+    }
+    if (body.shifts !== undefined && !canShifts) {
+      sendJson(res, 403, { ok: false, error: "Cần quyền “Cấu hình ca làm Zalo” để lưu ca làm." });
+      return;
+    }
+
+    const db = state.db;
+    let changed = false;
+
+    if (body.assignments && typeof body.assignments === "object") {
+      const patch = body.assignments as Record<string, unknown>;
+      for (const [key, value] of Object.entries(patch)) {
+        const conversationId = textOf(key);
+        if (!conversationId) continue;
+        if (value === null) {
+          if (db.zalo.assignments[conversationId]) {
+            delete db.zalo.assignments[conversationId];
+            changed = true;
+          }
+          continue;
+        }
+        const assignment = normalizeZaloAssignment(value);
+        if (!assignment) continue;
+        db.zalo.assignments[assignment.conversationId] = assignment;
+        changed = true;
+      }
+    }
+
+    if (body.shifts && typeof body.shifts === "object") {
+      const patch = body.shifts as Record<string, unknown>;
+      for (const [key, value] of Object.entries(patch)) {
+        const id = textOf(key);
+        if (!id) continue;
+        if (value === null) {
+          const before = db.zalo.shifts.length;
+          db.zalo.shifts = db.zalo.shifts.filter((shift) => shift.id !== id);
+          if (db.zalo.shifts.length !== before) changed = true;
+          continue;
+        }
+        const shift = normalizeZaloShift({ ...(value as Record<string, unknown>), id });
+        if (!shift) continue;
+        const index = db.zalo.shifts.findIndex((existing) => existing.id === shift.id);
+        if (index >= 0) db.zalo.shifts[index] = shift;
+        else db.zalo.shifts.push(shift);
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      db.zalo.updatedAt = new Date().toISOString();
+      persist(db);
+    }
+    sendJson(res, 200, { ok: true, ...zaloConfigPayload(db) });
+  };
+
   /* ---------------- Router ---------------- */
 
   const router = async (req: ProxyRequest, res: ProxyResponse) => {
@@ -1284,8 +1506,7 @@ export function authServer(): Plugin {
         sendJson(res, 401, { ok: false, error: "Phiên đăng nhập đã hết hạn. Đăng nhập lại." });
         return;
       }
-      const grants = lookup.user.grants ?? defaultGrantsForRole(lookup.user.role);
-      const canUseHub = isAdmin(lookup.user) || grants.modules.includes("M32");
+      const canUseHub = canUseZaloHub(lookup.user);
       if (!canUseHub) {
         sendJson(res, 403, { ok: false, error: "Tài khoản không có quyền dùng hộp thư Zalo." });
         return;
@@ -1295,6 +1516,16 @@ export function authServer(): Plugin {
         baseUrl: state.config.bridgeUrl || null,
         token: state.config.bridgeUrl ? state.config.bridgeToken || null : null,
       });
+      return;
+    }
+
+    if (method === "GET" && path === "/zalo-config") {
+      const lookup = sessionOf(db, req);
+      if (!lookup) {
+        sendJson(res, 401, { ok: false, error: "Phiên đăng nhập đã hết hạn. Đăng nhập lại." });
+        return;
+      }
+      handleZaloConfigGet(res, lookup);
       return;
     }
 
@@ -1367,6 +1598,10 @@ export function authServer(): Plugin {
     }
     if (path === "/users/sync") {
       await handleUsersSync(req, res, current);
+      return;
+    }
+    if (path === "/zalo-config") {
+      await handleZaloConfigSave(req, res, current);
       return;
     }
 

@@ -89,7 +89,7 @@ function toPending(pending: ApiPendingMfa): PendingMfa {
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const { state, dispatch } = useApp();
+  const { state, dispatch, zaloSyncFromServer } = useApp();
   const [ready, setReady] = useState(false);
   const [session, setSession] = useState<ApiSession | null>(null);
   const [pendingMfa, setPendingMfa] = useState<PendingMfa | null>(null);
@@ -165,8 +165,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     })();
   }, [refreshDirectory]);
 
-  const applySession = useCallback((next: ApiSession) => {
-    sessionRef.current = next;
+  /**
+   * Sau khi có phiên: nạp phân công + ca làm Zalo dùng chung từ máy chủ để tài
+   * khoản nhân viên chat đăng nhập ở máy khác vẫn thấy đúng hội thoại và tin nhắn.
+   */
+  useEffect(() => {
+    if (!session) return;
+    void zaloSyncFromServer();
+  }, [session, zaloSyncFromServer]);
+
+  const applySession = useCallback((next: ApiSession) => {    sessionRef.current = next;
     setSession(next);
     setPendingMfa(null);
     setMfaAttempts(0);

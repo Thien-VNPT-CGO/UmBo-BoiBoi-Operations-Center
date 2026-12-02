@@ -24,8 +24,11 @@ Admin (M10 · IAM)
   Chạy cục bộ `127.0.0.1:4321` vẫn được hỗ trợ khi máy chủ không cấu hình `ZALO_BRIDGE_URL`.
 - **Không dựng dữ liệu mẫu.** Chưa bật cầu nối ⇒ hộp thư trống kèm hướng dẫn; chưa kết nối kênh ⇒
   nút “Kết nối Zalo”.
-- **Phân công và ca làm** lưu trên trình duyệt hiện tại (`umbo-zalo-config-v1`) vì là cấu hình nội bộ
-  của từng máy quản lý. Tài khoản/hội thoại đệm lại trong `umbo-zalo-cache-v1` để lần mở sau có ngữ cảnh.
+- **Phân công và ca làm dùng chung:** lưu ở máy chủ (`/api/auth/zalo-config`, trong kho xác thực) để
+  admin, quản lý kênh và nhân viên chat đăng nhập ở máy nào cũng thấy cùng một cấu hình. `localStorage`
+  (`umbo-zalo-config-v1`) chỉ còn là bản đệm ngoại tuyến; lần đầu mở sau khi cập nhật, cấu hình đang có
+  trên máy quản lý được đẩy lên máy chủ. Tài khoản/hội thoại đệm trong `umbo-zalo-cache-v1` để lần mở
+  sau có ngữ cảnh.
 - **M31 và M32 tách biệt:** M31 chỉ dùng webhook Zalo Bot/OA + QR nhóm, không đăng nhập tài khoản cá nhân.
   M32 mới là nơi kết nối tài khoản Zalo cá nhân, có cảnh báo rủi ro rõ ràng.
 
@@ -36,7 +39,7 @@ Admin (M10 · IAM)
 | Vai trò | Phạm vi | Quyền chính | Ghi chú |
 | --- | --- | --- | --- |
 | **Quản lý kênh Zalo** | Kênh Zalo được giao | `zalo.accounts.connect`, `zalo.channels.manage`, `zalo.shifts.manage`, `zalo.inbox.viewAll`, `zalo.inbox.assign`, `zalo.inbox.reply` | Không có `iam.manage`: không tự tạo tài khoản hệ thống |
-| **Nhân viên chat Zalo** | Hội thoại được phân công | `zalo.inbox.reply` | Không xem hội thoại của người khác |
+| **Nhân viên chat Zalo** | Hội thoại được phân công | `zalo.inbox.reply` | Không xem hội thoại đã giao cho người khác |
 
 Admin vẫn giữ toàn quyền (đã có `M32` trong danh sách module và toàn bộ quyền `zalo.*`).
 
@@ -79,7 +82,9 @@ Thiếu quyền, thao tác bị chặn kèm toast và ghi audit `permission.deni
   cảnh báo) nên danh sách khách luôn đủ chỗ. Danh sách khách có tìm kiếm + chọn kênh trên cùng một hàng,
   hội thoại chưa đọc in đậm; giữ tin nhắn để mở menu Trả lời/Cảm xúc/Ghim/Thu hồi. Thanh tiêu đề và ô soạn
   tin chừa vùng an toàn tai thỏ/thanh home, ô nhập dùng cỡ chữ 16px để iOS không tự phóng to khi gõ.
-- Nhân viên chat không có `zalo.inbox.viewAll` chỉ thấy hội thoại có assignment thuộc về mình.
+- Nhân viên chat không có `zalo.inbox.viewAll` thấy: hội thoại được phân công cho mình + hội thoại chưa
+  phân công thuộc kênh trong ca làm của mình. Chưa được xếp ca nào thì xem mọi kênh (để tài khoản mới
+  không bị hộp thư trống); hội thoại đã giao cho nhân viên khác vẫn bị ẩn.
 
 ### Kênh & tài khoản
 
@@ -177,7 +182,7 @@ Nếu cầu nối đặt `ZALO_BRIDGE_TOKEN`, cấu hình thêm `VITE_ZALO_BRIDG
 1. Admin vào **M10 · IAM**, tạo tài khoản cho nhân viên (bắt buộc MFA với vai trò nhạy cảm).
 2. Gán vai trò **Quản lý kênh Zalo** hoặc **Nhân viên chat Zalo**.
 3. Quản lý kênh đăng nhập → **M32** → kết nối kênh bằng QR → phân công hội thoại → xếp ca.
-4. Nhân viên chat đăng nhập → chỉ thấy hội thoại được giao.
+4. Nhân viên chat đăng nhập → thấy hội thoại được giao và hội thoại mới trên kênh trong ca làm.
 
 ## 5. Luồng dữ liệu
 
@@ -189,8 +194,14 @@ Zalo (điện thoại/Web) ⇄ zca-js listener ⇄ apps/zalo-bridge (VPS)
                                            ▼
                                   M32 /zalo-hub (React)
                                            │
-                             localStorage: phân công, ca làm, nhãn kênh
+                             /api/auth/zalo-config (phân công, ca làm — dùng chung)
+                                           │
+                             localStorage (bản đệm + nhãn kênh)
 ```
+
+- **Phân công & ca làm dùng chung:** sau khi đăng nhập, web gọi `GET /api/auth/zalo-config` để nạp cấu
+  hình từ máy chủ; thay đổi của người có quyền được gửi lại bằng `POST` (bản vá: `null` = bỏ phân công /
+  xoá ca). Nhờ vậy nhân viên chat ở máy khác thấy đúng hội thoại được giao thay vì hộp thư trống.
 
 - Tin mới: listener → chuẩn hoá → lưu bộ đệm → SSE `message` → reducer `ZALO_PUSH_MESSAGE` (sắp theo thời gian, giữ 5000 tin/hội thoại).
   Listener bật `selfListen` nên tin do chính tài khoản gửi từ điện thoại/Zalo Web cũng vào hộp thư chung

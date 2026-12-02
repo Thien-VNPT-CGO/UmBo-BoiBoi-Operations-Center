@@ -5,7 +5,7 @@
  * chỉ giữ cookie HttpOnly do máy chủ đặt; JavaScript không đọc được cookie này
  * và không có bản sao mật khẩu nào trong localStorage.
  */
-import type { User } from "./types";
+import type { User, ZaloAssignment, ZaloShift } from "./types";
 
 export interface ApiSession {
   userId: string;
@@ -144,4 +144,24 @@ export const authApi = {
    */
   bridgeConfig: () =>
     request<{ baseUrl: string | null; token: string | null }>("/bridge"),
+
+  /**
+   * Cấu hình hộp thư Zalo dùng chung (phân công + ca làm), lưu ở máy chủ.
+   * Mọi tài khoản có quyền xem M32 đều đọc được; chỉ người có quyền phân công
+   * hoặc xếp ca mới ghi được.
+   */
+  zaloConfig: () =>
+    request<{ assignments: Record<string, ZaloAssignment>; shifts: ZaloShift[]; updatedAt: string }>("/zalo-config"),
+
+  /**
+   * Ghi bản vá phân công/ca làm. Giá trị `null` là bỏ phân công/xoá ca.
+   */
+  saveZaloConfig: (patch: {
+    assignments?: Record<string, ZaloAssignment | null>;
+    shifts?: Record<string, ZaloShift | null>;
+  }) =>
+    request<{ assignments: Record<string, ZaloAssignment>; shifts: ZaloShift[]; updatedAt: string }>(
+      "/zalo-config",
+      { method: "POST", body: JSON.stringify(patch ?? {}) },
+    ),
 };

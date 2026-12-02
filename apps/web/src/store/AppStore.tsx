@@ -23,6 +23,7 @@ import {
 } from "../lib/rbac";
 import { DEFAULT_BASE_URL, storedBridgeUrl } from "../lib/zaloBridge";
 import { DEFAULT_ADMIN_EMAIL, LEGACY_ADMIN_EMAIL } from "../lib/auth";
+import { authApi } from "../lib/authApi";
 
 export interface ActivityItem {
   id: string;
@@ -142,6 +143,13 @@ type Action =
   | { type: "ZALO_UNASSIGN"; conversationId: string }
   | { type: "ZALO_SHIFT_SAVE"; shift: ZaloShift }
   | { type: "ZALO_SHIFT_DELETE"; id: string }
+  | {
+      type: "ZALO_APPLY_SHARED";
+      assignments: Record<string, ZaloAssignment>;
+      shifts: ZaloShift[];
+      /** true: máy chủ là nguồn chuẩn, thay toàn bộ cấu hình trên máy. */
+      replace: boolean;
+    }
   | { type: "ZALO_MARK_READ"; conversationId: string }
   | { type: "ZALO_SYNC"; event: ZaloSyncEvent };
 
@@ -1044,6 +1052,21 @@ function reducer(state: AppState, action: Action): AppState {
         audits: audit(state, actor.name, "zalo.shift.delete", action.id),
       };
     }
+    case "ZALO_APPLY_SHARED": {
+      if (action.replace) {
+        return { ...state, zaloAssignments: action.assignments, zaloShifts: action.shifts };
+      }
+      // Máy chủ chưa có cấu hình (bản cũ chỉ lưu trên máy): giữ dữ liệu đang có
+      // để lần ghi đầu tiên đẩy lên, không làm mất phân công đã thao tác.
+      return {
+        ...state,
+        zaloAssignments: { ...action.assignments, ...state.zaloAssignments },
+        zaloShifts: [
+          ...action.shifts,
+          ...state.zaloShifts.filter((shift) => !action.shifts.some((item) => item.id === shift.id)),
+        ],
+      };
+    }
     case "ZALO_MARK_READ":
       return {
         ...state,
@@ -1263,6 +1286,8 @@ interface Ctx {
   }) => boolean;
   zaloDeleteShift: (id: string) => boolean;
   zaloSetBridgeUrl: (url: string) => void;
+  /** Nạp phân công + ca làm Zalo dùng chung từ máy chủ (gọi sau khi đăng nhập). */
+  zaloSyncFromServer: () => Promise<void>;
 }
 
 const AppContext = createContext<Ctx | null>(null);
@@ -1304,7 +1329,109 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [state.maintenanceWindows]);
 
-  /** Cấu hình Zalo (phân công, ca làm, URL cầu nối) — chỉ lưu trên máy này. */
+  /**
+   * Phân công + ca làm Zalo được lưu ở máy chủ (kho xác thực) để admin, quản lý
+   * kênh và nhân viên chat đăng nhập ở máy nào cũng thấy cùng một hộp thư.
+   * `localStorage` bên dưới chỉ còn là bản đệm ngoại tuyến.
+   */
+  const zaloSharedRef = useRef<{ assignments: Record<string, ZaloAssignment>; shifts: ZaloShift[] } | null>(null);
+  const zaloPushTimer = useRef<number | null>(null);
+
+  const zaloSyncFromServer = useCallback(async () => {
+    try {
+      const config = await authApi.zaloConfig();
+      const assignments = config.assignments ?? {};
+      const shifts = config.shifts ?? [];
+      const hasConfig = Boolean(config.updatedAt) || Object.keys(assignments).length > 0 || shifts.length > 0;
+      zaloSharedRef.current = { assignments, shifts };
+      dispatch({ type: "ZALO_APPLY_SHARED", assignments, shifts, replace: hasConfig });
+    } catch {
+      /* chưa đăng nhập hoặc mất mạng: giữ cấu hình đang có trên máy */
+    }
+  }, []);
+
+  const currentGrants = userGrantsOf(state, currentUserOf(state));
+  const canWriteAssignments = currentGrants.permissions.includes("zalo.inbox.assign")
+    || currentGrants.permissions.includes("zalo.channels.manage");
+  const canWriteShifts = currentGrants.permissions.includes("zalo.shifts.manage");
+
+  /** Bản vá còn chờ gửi máy chủ (gộp nhiều thao tác liên tiếp). */
+  const zaloPendingRef = useRef<{
+    assignments: Record<string, ZaloAssignment | null>;
+    shifts: Record<string, ZaloShift | null>;
+  }>({ assignments: {}, shifts: {} });
+
+  const flushZaloConfig = useCallback(() => {
+    zaloPushTimer.current = null;
+    const patch = zaloPendingRef.current;
+    const empty = Object.keys(patch.assignments).length === 0 && Object.keys(patch.shifts).length === 0;
+    if (empty) return;
+    zaloPendingRef.current = { assignments: {}, shifts: {} };
+    void authApi.saveZaloConfig({
+      ...(Object.keys(patch.assignments).length > 0 ? { assignments: patch.assignments } : {}),
+      ...(Object.keys(patch.shifts).length > 0 ? { shifts: patch.shifts } : {}),
+    })
+      .then((config) => {
+        const pending = zaloPendingRef.current;
+        const stillPending = Object.keys(pending.assignments).length > 0 || Object.keys(pending.shifts).length > 0;
+        if (!stillPending) {
+          zaloSharedRef.current = { assignments: config.assignments ?? {}, shifts: config.shifts ?? [] };
+        }
+      })
+      .catch(() => {
+        // Mất mạng/hết phiên: gộp lại để lần thay đổi sau gửi tiếp, không mất thao tác.
+        const pending = zaloPendingRef.current;
+        zaloPendingRef.current = {
+          assignments: { ...patch.assignments, ...pending.assignments },
+          shifts: { ...patch.shifts, ...pending.shifts },
+        };
+      });
+  }, []);
+
+  /** Ghi thay đổi phân công/ca làm lên máy chủ (chỉ người có quyền mới gửi). */
+  useEffect(() => {
+    const synced = zaloSharedRef.current;
+    if (!synced) return;
+    if (!canWriteAssignments && !canWriteShifts) return;
+
+    const assignments: Record<string, ZaloAssignment | null> = {};
+    const shifts: Record<string, ZaloShift | null> = {};
+
+    if (canWriteAssignments) {
+      for (const [id, item] of Object.entries(state.zaloAssignments)) {
+        const before = synced.assignments[id];
+        if (!before || before.staffId !== item.staffId || before.staffName !== item.staffName || before.at !== item.at) {
+          assignments[id] = item;
+        }
+      }
+      for (const id of Object.keys(synced.assignments)) {
+        if (!state.zaloAssignments[id]) assignments[id] = null;
+      }
+    }
+
+    if (canWriteShifts) {
+      for (const shift of state.zaloShifts) {
+        const before = synced.shifts.find((item) => item.id === shift.id);
+        if (!before || JSON.stringify(before) !== JSON.stringify(shift)) shifts[shift.id] = shift;
+      }
+      for (const shift of synced.shifts) {
+        if (!state.zaloShifts.some((item) => item.id === shift.id)) shifts[shift.id] = null;
+      }
+    }
+
+    if (Object.keys(assignments).length === 0 && Object.keys(shifts).length === 0) return;
+
+    // Ghi nhận ngay để hiệu ứng không gửi lặp; bản vá chờ vẫn được gửi ở nhịp kế tiếp.
+    zaloSharedRef.current = { assignments: state.zaloAssignments, shifts: state.zaloShifts };
+    zaloPendingRef.current = {
+      assignments: { ...zaloPendingRef.current.assignments, ...assignments },
+      shifts: { ...zaloPendingRef.current.shifts, ...shifts },
+    };
+    if (zaloPushTimer.current) return;
+    zaloPushTimer.current = window.setTimeout(flushZaloConfig, 350);
+  }, [state.zaloAssignments, state.zaloShifts, canWriteAssignments, canWriteShifts, flushZaloConfig]);
+
+  /** Cấu hình Zalo (phân công, ca làm, URL cầu nối) — bản đệm trên máy này. */
   useEffect(() => {
     try {
       const config: ZaloConfigFile = {
@@ -1705,10 +1832,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       maintenanceWindows: state.maintenanceWindows,
       activeWholeModuleMaintenance, upcomingWholeModuleMaintenance, activeFeatureWindows,
       featureMaintenance, moduleStateOf, createMaintenance, endMaintenance, cancelMaintenance,
-      zaloAssign, zaloUnassign, zaloSaveShift, zaloDeleteShift, zaloSetBridgeUrl,
+      zaloAssign, zaloUnassign, zaloSaveShift, zaloDeleteShift, zaloSetBridgeUrl, zaloSyncFromServer,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state, unread, pendingApprovals, currentUser, role, permissions, syncHaravan, moduleData, state.maintenanceWindows],
+    [state, unread, pendingApprovals, currentUser, role, permissions, syncHaravan, moduleData, state.maintenanceWindows, zaloSyncFromServer],
   );
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }

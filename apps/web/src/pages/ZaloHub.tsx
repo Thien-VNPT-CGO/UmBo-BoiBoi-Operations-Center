@@ -261,6 +261,25 @@ export default function ZaloHub() {
     [state.zaloShifts, zaloChatStaffIds],
   );
 
+  /**
+   * Phạm vi kênh của nhân viên chat theo ca làm.
+   * - Chưa xếp ca nào: hiểu là làm việc trên mọi kênh (tài khoản mới chưa cấu hình
+   *   ca vẫn phải thấy tin nhắn, thay vì hộp thư trống).
+   * - Có ca: chỉ các kênh trong ca (ca không chọn kênh = mọi kênh).
+   */
+  const myShiftScope = useMemo(() => {
+    const accountIds = new Set<string>();
+    let hasShift = false;
+    let allChannels = false;
+    for (const shift of zaloShifts) {
+      if (!shift.active || shift.staffId !== currentUser.id) continue;
+      hasShift = true;
+      if (shift.accountIds.length === 0) allChannels = true;
+      else for (const id of shift.accountIds) accountIds.add(id);
+    }
+    return { hasShift, allChannels, accountIds };
+  }, [zaloShifts, currentUser.id]);
+
   /** Chỉ mở modal ca làm khi đã có nhân viên chat Zalo để xếp ca. */
   const openShiftEditor = (shift: ZaloShift | null) => {
     if (zaloChatStaff.length === 0) {
@@ -384,7 +403,14 @@ export default function ZaloHub() {
         if (accountFilter !== "all" && c.accountId !== accountFilter) return false;
         if (!canViewAll) {
           const assignment = state.zaloAssignments[c.id];
-          if (!assignment || assignment.staffId !== currentUser.id) return false;
+          // Hội thoại đã giao cho nhân viên khác thì không hiện.
+          if (assignment && assignment.staffId !== currentUser.id) return false;
+          // Chưa phân công: chỉ hiện trong phạm vi kênh của ca làm; chưa xếp ca
+          // thì xem được mọi kênh để không bị hộp thư trống.
+          const inScope = !myShiftScope.hasShift
+            || myShiftScope.allChannels
+            || myShiftScope.accountIds.has(c.accountId);
+          if (!assignment && !inScope) return false;
         }
         if (!query) return true;
         return (
@@ -394,7 +420,7 @@ export default function ZaloHub() {
         );
       })
       .sort((a, b) => Number(b.lastMessageAt ?? 0) - Number(a.lastMessageAt ?? 0));
-  }, [state.zaloConversations, state.zaloAssignments, accountFilter, canViewAll, currentUser.id, search]);
+  }, [state.zaloConversations, state.zaloAssignments, accountFilter, canViewAll, currentUser.id, search, myShiftScope]);
 
   /** Danh sách hiển thị sau bộ lọc nhanh (Chưa đọc / Được phân công). */
   const visibleConversations = useMemo(() => {
@@ -1095,7 +1121,8 @@ export default function ZaloHub() {
 
   const onlineAccounts = state.zaloAccounts.filter((a) => a.status === "CONNECTED").length;
   const unreadTotal = conversations.reduce((sum, c) => sum + Number(c.unread ?? 0), 0);
-  const assignedCount = Object.keys(state.zaloAssignments).length;
+  const assignedCount = Object.values(state.zaloAssignments)
+    .filter((assignment) => canViewAll || assignment.staffId === currentUser.id).length;
   const bridge = state.zaloBridge;
   const bridgeOnline = bridge.status === "online";
 
@@ -1166,9 +1193,10 @@ export default function ZaloHub() {
           <div className="flex items-start gap-2.5">
             <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-info-soft text-info"><UserCheck size={15} /></span>
             <div>
-              <p className="text-sm font-semibold text-ink">Bạn đang xem hội thoại được phân công</p>
+              <p className="text-sm font-semibold text-ink">Bạn đang xem hội thoại của mình và kênh trong ca làm</p>
               <p className="mt-0.5 text-xs text-muted">
-                Tài khoản của bạn không có quyền “Xem mọi hội thoại Zalo”. Liên hệ Quản lý kênh nếu cần thêm hội thoại hoặc kênh khác.
+                Phân công và ca làm do Quản lý kênh thiết lập được đồng bộ từ máy chủ, nên mọi máy đăng nhập
+                đều thấy giống nhau. Hội thoại đã giao cho nhân viên khác vẫn được ẩn.
               </p>
             </div>
           </div>
@@ -1229,7 +1257,7 @@ export default function ZaloHub() {
                         ? "Chuyển bộ lọc về “Tất cả” để xem toàn bộ hội thoại."
                         : canViewAll
                           ? "Bấm “Làm mới” để nạp lại danh bạ, hoặc chờ tin nhắn mới."
-                          : "Bạn chưa được phân công hội thoại nào."}
+                          : "Chưa có hội thoại trong phạm vi của bạn. Kiểm tra kênh/ca làm đã được Quản lý kênh cấu hình chưa."}
                   </p>
                   {state.zaloAccounts.length === 0 && canConnect && (
                     <button className="zw-btn is-primary" onClick={() => setQrOpen(true)}>

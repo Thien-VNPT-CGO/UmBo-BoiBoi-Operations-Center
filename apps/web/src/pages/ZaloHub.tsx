@@ -133,6 +133,45 @@ export default function ZaloHub() {
   const isMobile = useIsMobile();
   /** Dưới 1280px chưa đủ chỗ cho cột thông tin → mở thành màn hình riêng. */
   const isCompactLayout = useIsMobile(1279);
+  /** Vùng hộp thư, dùng để đo phần màn hình còn lại trên điện thoại. */
+  const appRef = useRef<HTMLDivElement | null>(null);
+
+  /**
+   * Điện thoại: hộp thư chiếm đúng phần màn hình còn lại (chiều cao thanh trên,
+   * tiêu đề trang, thẻ cảnh báo… thay đổi tuỳ tài khoản) thay vì trừ một con số cố định.
+   */
+  useEffect(() => {
+    if (!isMobile) {
+      document.documentElement.style.removeProperty("--zw-mobile-h");
+      return;
+    }
+    let last = 0;
+    const measure = () => {
+      const el = appRef.current;
+      if (!el) return;
+      const docTop = el.getBoundingClientRect().top + window.scrollY;
+      const viewport = window.visualViewport?.height ?? window.innerHeight;
+      const next = Math.max(320, Math.round(viewport - docTop - 10));
+      if (Math.abs(next - last) < 2) return;
+      last = next;
+      document.documentElement.style.setProperty("--zw-mobile-h", `${next}px`);
+    };
+    measure();
+    const raf = window.requestAnimationFrame(measure);
+    const timer = window.setTimeout(measure, 400);
+    window.addEventListener("resize", measure);
+    window.addEventListener("orientationchange", measure);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(document.body);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("orientationchange", measure);
+      observer?.disconnect();
+      document.documentElement.style.removeProperty("--zw-mobile-h");
+    };
+  }, [isMobile, tab]);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
@@ -877,14 +916,36 @@ export default function ZaloHub() {
 
   /* ---------------- menu chuột phải trên tin nhắn ---------------- */
 
-  const openContextMenu = (e: React.MouseEvent, message: ZaloMessage) => {
-    e.preventDefault();
-    // Giữ menu trong khung nhìn (Zalo cũng lật menu khi sát mép phải/dưới).
+  /** Mở menu thao tác tại một điểm trên màn hình (giữ menu trong khung nhìn như Zalo). */
+  const openContextMenuAt = (clientX: number, clientY: number, message: ZaloMessage) => {
     const width = 208;
     const height = 340;
-    const x = Math.max(8, Math.min(e.clientX, window.innerWidth - width - 8));
-    const y = Math.max(8, Math.min(e.clientY, window.innerHeight - height - 8));
+    const x = Math.max(8, Math.min(clientX, window.innerWidth - width - 8));
+    const y = Math.max(8, Math.min(clientY, window.innerHeight - height - 8));
     setContextMenu({ message, x, y });
+  };
+
+  const openContextMenu = (e: React.MouseEvent, message: ZaloMessage) => {
+    e.preventDefault();
+    openContextMenuAt(e.clientX, e.clientY, message);
+  };
+
+  /** Điện thoại: nhấn giữ tin nhắn để mở menu thao tác (trả lời, cảm xúc, ghim, thu hồi…). */
+  const longPressTimer = useRef<number | null>(null);
+  const longPressStart = (e: React.TouchEvent, message: ZaloMessage) => {
+    const touch = e.touches[0];
+    if (!touch) return;
+    const { clientX, clientY } = touch;
+    if (longPressTimer.current) window.clearTimeout(longPressTimer.current);
+    longPressTimer.current = window.setTimeout(() => {
+      longPressTimer.current = null;
+      openContextMenuAt(clientX, clientY, message);
+    }, 450);
+  };
+  const longPressCancel = () => {
+    if (!longPressTimer.current) return;
+    window.clearTimeout(longPressTimer.current);
+    longPressTimer.current = null;
   };
 
   const closeContextMenu = () => {
@@ -1044,19 +1105,25 @@ export default function ZaloHub() {
         badges={
           <span className="chip" style={{ background: `var(--${bridgeOnline ? "ok" : bridge.status === "offline" ? "danger" : "warn"}-soft)`, color: `var(--${bridgeOnline ? "ok" : bridge.status === "offline" ? "danger" : "warn"})` }}>
             <span className="dot" style={{ background: `var(--${bridgeOnline ? "ok" : bridge.status === "offline" ? "danger" : "warn"})` }} />
-            {bridgeOnline ? `Cầu nối trực tuyến · ${onlineAccounts}/${state.zaloAccounts.length} kênh` : bridge.status === "offline" ? "Cầu nối chưa chạy" : "Đang kiểm tra cầu nối"}
+            <span className="hidden sm:inline">
+              {bridgeOnline ? `Cầu nối trực tuyến · ${onlineAccounts}/${state.zaloAccounts.length} kênh` : bridge.status === "offline" ? "Cầu nối chưa chạy" : "Đang kiểm tra cầu nối"}
+            </span>
+            <span className="sm:hidden">
+              {bridgeOnline ? `Trực tuyến ${onlineAccounts}/${state.zaloAccounts.length}` : bridge.status === "offline" ? "Ngoại tuyến" : "Đang kiểm tra"}
+            </span>
           </span>
         }
         actions={
           <>
-            <button className="btn btn-sm" onClick={() => { void reload(); }}>
-              <RefreshCw size={13} /> Làm mới
+            <button className="btn btn-sm" onClick={() => { void reload(); }} title="Làm mới hộp thư">
+              <RefreshCw size={13} /> <span className="hidden sm:inline">Làm mới</span>
             </button>
             <button
               className="btn btn-primary btn-sm"
+              title="Kết nối tài khoản Zalo"
               onClick={() => canConnect ? setQrOpen(true) : requirePermission("zalo.accounts.connect", "Kết nối tài khoản Zalo")}
             >
-              <QrCode size={13} /> Kết nối Zalo
+              <QrCode size={13} /> <span className="hidden sm:inline">Kết nối Zalo</span>
             </button>
           </>
         }
@@ -1098,17 +1165,25 @@ export default function ZaloHub() {
       )}
 
       {tab === "inbox" && (
-        <div className={cn("zw-app", selected && "zw-with-info", selected && !showInfo && "is-info-hidden")}>
+        <div ref={appRef} className={cn("zw-app", selected && "zw-with-info", selected && !showInfo && "is-info-hidden")}>
           {/* danh sách hội thoại */}
           <div className={cn("zw-sidebar", selected && "is-collapsed")}>
             <div className="zw-side-head">
-              <div className="zw-search">
-                <Search size={15} className="zw-search-icon" />
-                <input
-                  placeholder="Tìm bạn bè, nhóm, tin nhắn…"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                />
+              <div className="zw-side-tools">
+                <div className="zw-search">
+                  <Search size={15} className="zw-search-icon" />
+                  <input
+                    placeholder="Tìm bạn bè, nhóm, tin nhắn…"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                  />
+                </div>
+                <select className="zw-account-select" value={accountFilter} onChange={(e) => setAccountFilter(e.target.value)}>
+                  <option value="all">Tất cả kênh ({state.zaloAccounts.length})</option>
+                  {state.zaloAccounts.map((account) => (
+                    <option key={account.id} value={account.id}>{account.label || account.name}</option>
+                  ))}
+                </select>
               </div>
               <div className="zw-filters">
                 {CONV_FILTER_TABS.map((item) => (
@@ -1123,12 +1198,6 @@ export default function ZaloHub() {
                   </button>
                 ))}
               </div>
-              <select className="zw-account-select" value={accountFilter} onChange={(e) => setAccountFilter(e.target.value)}>
-                <option value="all">Tất cả kênh ({state.zaloAccounts.length})</option>
-                {state.zaloAccounts.map((account) => (
-                  <option key={account.id} value={account.id}>{account.label || account.name}</option>
-                ))}
-              </select>
             </div>
 
             <div className="zw-conv-list scroll-thin">
@@ -1165,7 +1234,7 @@ export default function ZaloHub() {
                     key={conversation.id}
                     type="button"
                     onClick={() => { setSelectedId(conversation.id); setDraft(""); if (isMobile) setShowInfo(false); }}
-                    className={cn("zw-conv", selected?.id === conversation.id && "is-active")}
+                    className={cn("zw-conv", conversation.unread > 0 && "is-unread", selected?.id === conversation.id && "is-active")}
                   >
                     <ConversationAvatar conversation={conversation} size={44} />
                     <span className="zw-conv-main flex flex-col">
@@ -1381,6 +1450,10 @@ export default function ZaloHub() {
                               convSearch.trim() && searchMatches[searchHit] === message.id && "is-hit-active",
                             )}
                             onContextMenu={(e) => openContextMenu(e, message)}
+                            onTouchStart={(e) => longPressStart(e, message)}
+                            onTouchEnd={longPressCancel}
+                            onTouchMove={longPressCancel}
+                            onTouchCancel={longPressCancel}
                           >
                             {showDay && (
                               <div className="zw-day"><span>{dayLabel(message.ts)}</span></div>
@@ -1516,7 +1589,7 @@ export default function ZaloHub() {
             <div className={cn("zw-info", showInfo && "is-open")}>
               <div className="zw-info-head">
                 <button
-                  className="zw-icon-btn xl:hidden"
+                  className="zw-icon-btn zw-back xl:hidden"
                   onClick={() => setShowInfo(false)}
                   aria-label="Quay lại hội thoại"
                   title="Quay lại hội thoại"
@@ -2069,7 +2142,7 @@ function AssignmentPill({ conversationId, assignment, canAssign, onRemove }: {
     return <span className="hidden shrink-0 text-[0.66rem] text-muted sm:block" title={conversationId}>Chưa phân công</span>;
   }
   return (
-    <span className="flex shrink-0 items-center gap-1 rounded-full bg-info-soft px-2 py-0.5 text-[0.66rem] text-info" title={`Phụ trách: ${assignment.staffName}`}>
+    <span className="zw-assign-pill flex shrink-0 items-center gap-1 rounded-full bg-info-soft px-2 py-0.5 text-[0.66rem] text-info" title={`Phụ trách: ${assignment.staffName}`}>
       <UserCheck size={10} />
       <span className="max-w-[90px] truncate">{assignment.staffName}</span>
       {canAssign && <button className="rounded-full p-0.5 hover:bg-info/15" onClick={onRemove} title="Bỏ phân công"><X size={9} /></button>}

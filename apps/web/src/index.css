@@ -431,10 +431,11 @@ textarea.input, .textarea { height: auto; padding: 0.65rem 0.8rem; resize: verti
 /* ---------- điện thoại: hộp thư → chat toàn màn hình như Zalo app ---------- */
 @media (max-width: 1023px) {
   .zw-app {
-    height: calc(100dvh - 248px);
-    min-height: 340px;
-    border-radius: 12px;
+    height: var(--zw-mobile-h, calc(100dvh - 236px));
+    min-height: 320px;
+    border-radius: 14px;
   }
+
   .zw-sidebar.is-collapsed,
   .zw-chat.is-collapsed { display: none; }
 
@@ -445,54 +446,119 @@ textarea.input, .textarea { height: auto; padding: 0.65rem 0.8rem; resize: verti
     z-index: 60;
     height: 100dvh;
     max-height: 100dvh;
+    animation: zw-chat-in 0.18s ease-out;
+  }
+  @keyframes zw-chat-in {
+    from { opacity: 0.45; transform: translateX(18px); }
+    to { opacity: 1; transform: none; }
   }
 
+  /* ---- danh sách khách ---- */
+  .zw-app > .zw-sidebar { border-right: 0; }
+  .zw-side-head { padding: 10px 12px 8px; }
+  .zw-side-tools { flex-direction: row; align-items: center; gap: 6px; }
+  .zw-side-tools .zw-search { flex: 1; min-width: 0; }
+  .zw-side-tools .zw-account-select {
+    flex: none;
+    width: auto;
+    max-width: 118px;
+    height: 38px;
+    padding: 0 8px;
+    border-color: transparent;
+    border-radius: 999px;
+    background: var(--zw-hover);
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .zw-search input { height: 40px; font-size: 16px; } /* 16px để iOS không tự phóng to */
+  .zw-filters { margin-top: 8px; gap: 6px; }
+  .zw-pill { height: 30px; padding: 0 12px; font-size: 12.5px; }
+
+  .zw-conv-list { padding: 2px 0 calc(14px + env(safe-area-inset-bottom, 0px)); }
+  .zw-conv { align-items: center; gap: 12px; min-height: 72px; padding: 10px 14px; }
+  .zw-conv:active { background: var(--zw-hover); }
+  .zw-conv.is-active::before { top: 10px; bottom: 10px; }
+  .zw-conv-name { font-size: 15px; }
+  .zw-conv-preview { font-size: 13.5px; }
+  .zw-conv-time { font-size: 11px; }
+  .zw-conv-meta { font-size: 10.5px; }
+  .zw-conv-tag { font-size: 10.5px; }
+  .zw-unread { min-width: 20px; height: 20px; border-radius: 10px; font-size: 11px; }
+
+  /* ---- tiêu đề khung chat ---- */
   .zw-chat-head {
-    gap: 8px;
-    min-height: 56px;
+    gap: 6px;
+    min-height: 60px;
     padding-top: calc(6px + env(safe-area-inset-top, 0px));
-    padding-right: max(10px, env(safe-area-inset-right, 0px));
+    padding-right: max(8px, env(safe-area-inset-right, 0px));
     padding-bottom: 6px;
-    padding-left: max(10px, env(safe-area-inset-left, 0px));
+    padding-left: max(8px, env(safe-area-inset-left, 0px));
   }
-  .zw-back { margin-left: -4px; }
-  .zw-chat-head .zw-head-divider { display: none; }
-  .zw-chat-head .zw-assign-chip { display: none; }
-  .zw-chat-title { font-size: 15px; }
+  .zw-chat-head .zw-back { width: 36px; height: 36px; background: var(--zw-hover); }
+  .zw-chat-head .zw-head-divider,
+  .zw-chat-head .zw-assign-pill { display: none; }
+  .zw-chat-head .zw-chat-id { padding-right: 2px; }
+  .zw-chat-title { font-size: 15.5px; }
   .zw-chat-sub { font-size: 11px; }
+  .zw-chat-head .zw-head-group { gap: 0; padding: 0; background: transparent; }
+  .zw-chat-head .zw-head-group .zw-icon-btn { width: 36px; height: 36px; }
+  .zw-chat-head .zw-head-group .zw-icon-btn:hover { background: var(--zw-hover); }
+  .zw-chat-head .zw-head-sep { display: none; }
 
+  /* ---- vùng tin nhắn ---- */
   .zw-thread {
-    padding: 12px 8px 4px;
+    padding: 10px 8px 6px;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
   }
-  .zw-msg-body { max-width: 86%; }
-  .zw-bubble { font-size: 14px; }
-  .zw-attach-image img { max-height: 300px; }
+  .zw-thread-inner { max-width: none; }
+  .zw-msg { gap: 6px; margin-top: 8px; }
+  .zw-msg.is-compact { margin-top: 2px; }
+  .zw-msg-body { max-width: 82%; }
+  .zw-msg-avatar { width: 28px; height: 28px; font-size: 10px; }
+  .zw-sender { font-size: 10.5px; }
+  .zw-bubble { padding: 9px 13px; font-size: 15px; line-height: 1.45; }
+  .zw-bubble.is-media { padding: 2px; }
+  .zw-attach-image img { max-height: 320px; border-radius: 14px; }
+  .zw-day { margin: 10px 0 6px; }
+  .zw-day span { font-size: 10.5px; }
+  .zw-load-older { margin-bottom: 8px; }
+  .zw-msg-pin { margin-left: 34px; }
 
+  /* ---- ô soạn tin ---- */
   .zw-composer {
     padding-top: 6px;
-    padding-right: max(10px, env(safe-area-inset-right, 0px));
+    padding-right: max(8px, env(safe-area-inset-right, 0px));
     padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px));
-    padding-left: max(10px, env(safe-area-inset-left, 0px));
+    padding-left: max(8px, env(safe-area-inset-left, 0px));
   }
-  .zw-app .zw-compose-box .zw-input { font-size: 16px; } /* tránh iOS tự phóng to khi gõ */
-  .zw-compose-hint { display: none; }
+  .zw-compose-box { padding: 4px 4px 4px 14px; border-radius: 22px; }
+  .zw-app .zw-compose-box .zw-input { min-height: 34px; padding: 8px 0; font-size: 16px; } /* tránh iOS tự phóng to */
   .zw-send { width: 40px; height: 40px; }
+  .zw-compose-tools { gap: 2px; margin-top: 2px; }
+  .zw-tool-btn { width: 38px; height: 38px; }
+  .zw-compose-hint { display: none; }
+  .zw-reply-bar { margin-bottom: 6px; font-size: 12.5px; }
 
   .zw-chat-search { padding: 6px 8px; }
+  .zw-chat-search input { height: 36px; font-size: 16px; }
   .zw-pin-bar { padding: 6px 10px; }
-
-  /* danh sách khách: vùng chạm rộng và chữ dễ đọc hơn */
-  .zw-conv { padding: 10px 14px; }
-  .zw-conv-name { font-size: 14px; }
-  .zw-conv-preview { font-size: 13px; }
 
   /* tiêu đề trang gọn lại để nhường chỗ cho hộp thư */
   .page-head-compact { margin-bottom: 10px; }
   .page-head-compact .page-head-crumb,
   .page-head-compact .page-head-desc { display: none; }
-  .page-head-compact h1 { font-size: 1.25rem; }
+  .page-head-compact h1 { font-size: 1.15rem; }
+}
+
+/* Điện thoại: hộp thư tràn hai mép màn hình như ứng dụng Zalo */
+@media (max-width: 639px) {
+  .zw-app {
+    margin-inline: -12px;
+    border-inline: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
 }
 
 @media (min-width: 1024px) {
@@ -575,7 +641,7 @@ textarea.input, .textarea { height: auto; padding: 0.65rem 0.8rem; resize: verti
 .zw-account-select {
   width: 100%;
   height: 30px;
-  margin-top: 6px;
+  margin-top: 0;
   padding: 0 8px;
   border: 1px solid var(--zw-line);
   border-radius: 8px;
@@ -584,6 +650,7 @@ textarea.input, .textarea { height: auto; padding: 0.65rem 0.8rem; resize: verti
   font-size: 12px;
   outline: none;
 }
+.zw-side-tools { display: flex; flex-direction: column; gap: 6px; }
 
 .zw-conv-list { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 0 10px; }
 .zw-conv {
@@ -610,6 +677,8 @@ textarea.input, .textarea { height: auto; padding: 0.65rem 0.8rem; resize: verti
   border-radius: 0 3px 3px 0;
   background: var(--zw-blue);
 }
+.zw-conv.is-unread .zw-conv-name { font-weight: 700; }
+.zw-conv.is-unread .zw-conv-preview { color: var(--zw-ink-2); font-weight: 500; }
 .zw-conv-main { display: flex; flex: 1; flex-direction: column; gap: 1px; min-width: 0; }
 .zw-conv-top { display: flex; align-items: center; gap: 6px; }
 .zw-conv-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--zw-ink); font-size: 13.5px; font-weight: 600; }
@@ -948,14 +1017,24 @@ textarea.input, .textarea { height: auto; padding: 0.65rem 0.8rem; resize: verti
     min-height: 0;
     border: 0;
     background: var(--zw-panel);
-    padding-bottom: env(safe-area-inset-bottom, 0px);
+    animation: zw-sheet-in 0.2s ease-out;
+  }
+  @keyframes zw-sheet-in {
+    from { opacity: 0.45; transform: translateX(22px); }
+    to { opacity: 1; transform: none; }
   }
   .zw-info.is-open .zw-info-head {
-    padding-top: calc(10px + env(safe-area-inset-top, 0px));
-    padding-left: max(14px, env(safe-area-inset-left, 0px));
-    font-size: 14px;
+    min-height: 60px;
+    padding: calc(6px + env(safe-area-inset-top, 0px)) 12px 6px max(12px, env(safe-area-inset-left, 0px));
+    font-size: 14.5px;
   }
-  .zw-info.is-open .zw-info-body { padding: 14px 16px 20px; }
+  .zw-info.is-open .zw-info-head .zw-back { width: 36px; height: 36px; background: var(--zw-hover); }
+  .zw-info.is-open .zw-info-body {
+    padding: 12px 14px calc(20px + env(safe-area-inset-bottom, 0px));
+    gap: 12px;
+  }
+  .zw-info.is-open .zw-info-card { padding: 20px 12px; border-radius: 16px; }
+  .zw-info.is-open .zw-info-name { font-size: 15px; }
 }
 .zw-info-body { display: flex; flex: 1; flex-direction: column; gap: 14px; min-height: 0; overflow-y: auto; padding: 14px; }
 .zw-info-card { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 16px 10px; border-radius: 12px; background: var(--zw-bg); text-align: center; }

@@ -2864,8 +2864,9 @@ function QrLoginModal({ open, onClose, bridgeUrl, onConnected }: {
             <div className="space-y-2 border-t border-line px-3 py-2.5">
               <p className="text-[0.66rem] leading-relaxed text-muted">
                 Nên dùng <span className="font-semibold text-ink-2">proxy tĩnh IPv4 Việt Nam</span> (HTTP/HTTPS, không dùng proxy xoay)
-                và <span className="font-semibold text-ink-2">mỗi tài khoản một proxy riêng</span>. Proxy giúp che IP máy chủ và giữ nguyên
-                “vị trí” mỗi lần đăng nhập, nhưng không bảo đảm Zalo không quét vì zca-js là API không chính thức.
+                và <span className="font-semibold text-ink-2">mỗi tài khoản một proxy riêng</span>. Khi mở nhiều mã QR, đổi proxy trong ô
+                trên trước mỗi lần bấm “Thêm mã QR”. Proxy giúp che IP máy chủ và giữ nguyên “vị trí” mỗi lần đăng nhập, nhưng không bảo
+                đảm Zalo không quét vì zca-js là API không chính thức.
               </p>
               <ProxyFields
                 form={proxyForm}

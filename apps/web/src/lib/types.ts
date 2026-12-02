@@ -790,6 +790,31 @@ export type ZaloAccountStatus =
   | "DISCONNECTED";
 
 /**
+ * Cấu hình proxy tĩnh mà cầu nối trả về cho trình duyệt.
+ * Không bao giờ chứa mật khẩu — chỉ cho biết đã đặt mật khẩu hay chưa.
+ */
+export interface ZaloProxySummary {
+  enabled: boolean;
+  protocol: "http" | "https";
+  host: string;
+  port: number;
+  username?: string;
+  hasPassword?: boolean;
+}
+
+/** Dữ liệu form proxy gửi xuống cầu nối (mật khẩu chỉ đi 1 chiều). */
+export interface ZaloProxyInput {
+  enabled?: boolean;
+  protocol?: "http" | "https";
+  host?: string;
+  port?: number | string;
+  username?: string;
+  password?: string;
+  /** Giữ mật khẩu đang lưu khi ô mật khẩu để trống. */
+  keepPassword?: boolean;
+}
+
+/**
  * Một tài khoản Zalo cá nhân do cầu nối cục bộ quản lý.
  * Trang web chỉ giữ bản sao để hiển thị; cookie/phiên nằm ở máy chạy cầu nối.
  */
@@ -813,6 +838,8 @@ export interface ZaloAccount {
   lastSyncedAt?: string;
   lastSyncAttemptAt?: string;
   lastSyncCount?: number;
+  /** Proxy tĩnh đang gắn với kênh (không kèm mật khẩu). */
+  proxy?: ZaloProxySummary | null;
 }
 
 export type ZaloMessageKind =

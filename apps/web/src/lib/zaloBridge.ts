@@ -5,8 +5,17 @@
  * trong thư mục .data của cầu nối; ở đây chỉ có HTTP + SSE tới 127.0.0.1.
  */
 import type {
-  ZaloAccount, ZaloBridgeState, ZaloConversation, ZaloMessage, ZaloSyncEvent, ZaloThreadType,
+  ZaloAccount, ZaloBridgeState, ZaloConversation, ZaloMessage, ZaloProxyInput, ZaloProxySummary, ZaloSyncEvent, ZaloThreadType,
 } from "./types";
+
+/** Kết quả kiểm tra proxy do cầu nối trả về. */
+export interface ZaloProxyTestResult {
+  ok: boolean;
+  ip?: string;
+  latencyMs?: number;
+  proxy?: string;
+  error?: string;
+}
 
 export const DEFAULT_BASE_URL = "http://127.0.0.1:4321";
 
@@ -281,11 +290,39 @@ export function bridgeTyping(input: { accountId: string; threadId: string; threa
   }, baseUrl);
 }
 
-export function bridgeStartLogin(label?: string, baseUrl = ZALO_BRIDGE_URL) {
+export function bridgeStartLogin(label?: string, proxy?: ZaloProxyInput | null, baseUrl = ZALO_BRIDGE_URL) {
   return request<{ ok: true; loginId: string; qr: string | null; status: ZaloLoginState["status"] }>("/accounts/login", {
     method: "POST",
-    body: JSON.stringify({ label }),
-  }, baseUrl);
+    body: JSON.stringify({ label, proxy: proxy ?? null }),
+    // Kiểm tra proxy + xin QR có thể lâu hơn 25 giây mặc định.
+  }, baseUrl, 60_000);
+}
+
+/** Kiểm tra proxy tĩnh: trả IP thoát + độ trễ, không lưu gì. */
+export function bridgeTestProxy(proxy: ZaloProxyInput | null, baseUrl = ZALO_BRIDGE_URL) {
+  return request<{ ok: true; test: ZaloProxyTestResult }>(
+    "/proxy/test", { method: "POST", body: JSON.stringify({ proxy }) }, baseUrl, 35_000,
+  );
+}
+
+/** Gắn/đổi/tắt proxy tĩnh cho một kênh đã có phiên. */
+export function bridgeSetProxy(accountId: string, proxy: ZaloProxyInput | null, baseUrl = ZALO_BRIDGE_URL) {
+  return request<{ ok: true; proxy: ZaloProxySummary | null }>(
+    `/accounts/${encodeURIComponent(accountId)}/proxy`,
+    { method: "POST", body: JSON.stringify(proxy ?? { enabled: false }) },
+    baseUrl,
+    45_000,
+  );
+}
+
+/** Kết nối lại kênh bằng cookie đã lưu (áp dụng proxy mới). */
+export function bridgeReconnect(accountId: string, baseUrl = ZALO_BRIDGE_URL) {
+  return request<{ ok: true; account: ZaloAccount; proxy: ZaloProxySummary | null }>(
+    `/accounts/${encodeURIComponent(accountId)}/reconnect`,
+    { method: "POST" },
+    baseUrl,
+    60_000,
+  );
 }
 
 export function bridgeLoginState(loginId: string, baseUrl = ZALO_BRIDGE_URL) {

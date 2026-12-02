@@ -124,7 +124,7 @@ chủ, web tự lấy token qua `/api/auth/bridge` — không cần nhập tay.
 ```
 .data/
   state.json              # tài khoản + hội thoại + bộ đệm tin nhắn (mặc định tối đa 2000 tin/hội thoại)
-  sessions/<uid>.json     # cookie + imei + userAgent của từng phiên Zalo (chmod 600 nếu hỗ trợ)
+  sessions/<uid>.json     # cookie + imei + userAgent (+ proxy tĩnh nếu có) của từng phiên Zalo (chmod 600 nếu hỗ trợ)
 ```
 
 - Không commit `.data/` — đã nằm trong `.gitignore` gốc.
@@ -138,7 +138,10 @@ chủ, web tự lấy token qua `/api/auth/bridge` — không cần nhập tay.
 | `GET` | `/` | Trang trạng thái HTML |
 | `GET` | `/health` | Trạng thái cầu nối, số tài khoản, số listener, dung lượng |
 | `GET` | `/accounts` | Danh sách tài khoản đã lưu |
-| `POST` | `/accounts/login` | Bắt đầu phiên QR; body `{ label? }` → `{ loginId, qr, status }`. Có thể gọi nhiều lần để mở nhiều mã song song |
+| `POST` | `/accounts/login` | Bắt đầu phiên QR; body `{ label?, proxy? }` → `{ loginId, qr, status }`. Có thể gọi nhiều lần để mở nhiều mã song song. `proxy` dạng `{ protocol, host, port, username?, password? }` |
+| `POST` | `/proxy/test` | Kiểm tra proxy `{ proxy }` → `{ ok: true, test: { ok, ip?, latencyMs?, error? } }` (gọi ra IP công khai qua proxy) |
+| `POST` | `/accounts/:id/proxy` | Gắn/đổi/tắt proxy tĩnh; body như `proxy` (thêm `keepPassword`, `enabled: false` để tắt) |
+| `POST` | `/accounts/:id/reconnect` | Đăng nhập lại bằng cookie đã lưu, dùng proxy hiện tại của phiên |
 | `GET` | `/logins/:id` | Trạng thái phiên QR hiện tại |
 | `POST` | `/logins/:id/cancel` | Huỷ phiên QR |
 | `POST` | `/accounts/:id/refresh` | Nạp lại bạn bè + nhóm |
@@ -166,6 +169,17 @@ Mọi phản hồi JSON đều có `ok`. Lỗi trả `{ ok: false, error }` vớ
 - `sync`: tiến trình đồng bộ lịch sử từ điện thoại (`start`, `progress`, `done`, `error`), kèm
   `device_status`, số hội thoại và số tin đã tải.
 - `ping` mỗi 25 giây để giữ kết nối qua proxy nội bộ.
+
+## Proxy tĩnh cho tài khoản
+
+- Cấu hình trong web khi tạo QR hoặc nút **Proxy** trên thẻ kênh. Proxy được áp dụng cho cả HTTP API
+  (`undici.ProxyAgent` qua `polyfill` của zca-js) lẫn WebSocket (`HttpsProxyAgent` qua `agent`).
+- Proxy hỗ trợ `HTTP`/`HTTPS` có xác thực; chưa hỗ trợ SOCKS5.
+- Trước khi tạo QR hoặc khôi phục phiên, cầu nối gọi thử ra `cloudflare.com/cdn-cgi/trace` qua proxy.
+  Proxy lỗi → báo lỗi rõ và **không** kết nối bằng IP máy chủ.
+- Mật khẩu proxy chỉ nằm trong `sessions/<uid>.json` (0600); `/accounts` chỉ trả `hasPassword`.
+- Giới hạn: proxy không chống được kiểm tra fingerprint/hành vi của Zalo — zca-js vẫn là API không chính thức.
+- Muốn tắt proxy: `POST /accounts/:id/proxy` với `{ "enabled": false }` rồi `/reconnect` nếu cần áp dụng ngay.
 
 ## Đồng bộ lịch sử từ điện thoại
 

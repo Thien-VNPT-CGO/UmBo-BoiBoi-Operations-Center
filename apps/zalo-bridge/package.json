@@ -6,10 +6,12 @@
   "description": "Cầu nối Zalo cá nhân cục bộ cho M32 — chạy trên máy người dùng, web app chỉ đọc/ghi qua HTTP nội bộ",
   "scripts": {
     "start": "node src/server.mjs",
-    "check": "node --check src/server.mjs && node --check src/zalo.mjs"
+    "check": "node --check src/server.mjs && node --check src/zalo.mjs && node --check src/proxy.mjs"
   },
   "dependencies": {
     "fzstd": "^0.1.1",
+    "https-proxy-agent": "^7.0.6",
+    "undici": "^6.29.1",
     "zca-js": "^2.4.0"
   },
   "engines": {

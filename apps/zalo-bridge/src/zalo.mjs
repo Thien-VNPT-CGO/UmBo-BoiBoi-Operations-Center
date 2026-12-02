@@ -8,6 +8,9 @@ import {
   normalizeMessage, normalizeSyncedMessage, conversationIdOf, snippetOf,
 } from "./normalize.mjs";
 import * as store from "./store.mjs";
+import {
+  connectorFor, normalizeProxy, proxyLabel, proxySummary, requireProxyUsable,
+} from "./proxy.mjs";
 
 /**
  * Các giá trị của `LoginQRCallbackEventType` bên trong zca-js.
@@ -22,6 +25,21 @@ const QR_EVENT = {
 };
 
 const GROUP_BATCH = 40;
+
+/**
+ * Tạo client zca-js, gắn proxy tĩnh (nếu có) cho CẢ HTTP API và WebSocket.
+ * Không có proxy thì giữ nguyên hành vi cũ (đi bằng IP máy chạy cầu nối).
+ */
+function createZalo(proxy) {
+  const options = { logging: process.env.ZALO_DEBUG === "1", selfListen: true };
+  const connector = connectorFor(proxy);
+  if (connector) {
+    // `agent` cho WebSocket (ws) — `fetch` cho HTTP API (undici).
+    options.agent = connector.agent;
+    options.polyfill = connector.fetch;
+  }
+  return new Zalo(options);
+}
 
 /** Giới hạn tệp đính kèm gửi qua cầu nối (Zalo giới hạn ~25 MB, ở đây chặn 8 MB cho nhẹ). */
 const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
@@ -114,13 +132,19 @@ export class ZaloBridge {
 
   /**
    * Bắt đầu một phiên quét QR. Trả về ngay khi Zalo phát mã QR đầu tiên.
-   * @param {{label?: string}} input
+   * @param {{label?: string, proxy?: unknown}} input
    */
   async beginLogin(input = {}) {
+    // Proxy được kiểm tra TRƯỚC khi xin mã QR: proxy chết thì báo lỗi rõ ràng,
+    // tuyệt đối không âm thầm đăng nhập bằng IP của máy chủ.
+    const proxy = normalizeProxy(input.proxy);
+    if (proxy) await requireProxyUsable(proxy);
+
     const loginId = store.newId("login");
     const state = {
       id: loginId,
       label: input.label || "",
+      proxy,
       status: "WAITING_QR",
       qr: null,
       scannedName: "",
@@ -136,7 +160,7 @@ export class ZaloBridge {
 
     // `selfListen`: tin nhắn do chính tài khoản gửi (từ điện thoại/Zalo Web khác)
     // cũng phải hiện trong hộp thư chung, nếu không hội thoại sẽ thiếu nửa cuộc trò chuyện.
-    const zalo = new Zalo({ logging: process.env.ZALO_DEBUG === "1", selfListen: true });
+    const zalo = createZalo(proxy);
     const loginPromise = zalo.loginQR({ userAgent: USER_AGENT, language: "vi" }, (event) => {
       // Người dùng đã huỷ: bỏ qua mọi sự kiện còn đến từ mã QR cũ.
       if (state.status === "CANCELLED") return;
@@ -251,14 +275,17 @@ export class ZaloBridge {
     for (const session of sessions) {
       try {
         // `selfListen`: tin nhắn do chính tài khoản gửi (từ điện thoại/Zalo Web khác)
-    // cũng phải hiện trong hộp thư chung, nếu không hội thoại sẽ thiếu nửa cuộc trò chuyện.
-    const zalo = new Zalo({ logging: process.env.ZALO_DEBUG === "1", selfListen: true });
-        const api = await zalo.login({
+        // cũng phải hiện trong hộp thư chung, nếu không hội thoại sẽ thiếu nửa cuộc trò chuyện.
+        const proxy = normalizeProxy(session.proxy);
+        // Có proxy đã cấu hình mà proxy chết: đánh dấu DEGRADED thay vì lặng lẽ
+        // dùng IP máy chủ (đúng thứ người dùng muốn tránh khi đặt proxy).
+        if (proxy) await requireProxyUsable(proxy);
+        const api = await createZalo(proxy).login({
           imei: session.imei,
           cookie: session.cookie,
           userAgent: session.userAgent,
         });
-        await this.attach(api, session, null);
+        await this.attach(api, session, { proxy });
         successCount++;
       } catch (error) {
         const text = messageOf(error);
@@ -290,15 +317,16 @@ export class ZaloBridge {
       if (!session) return;
       try {
         // `selfListen`: tin nhắn do chính tài khoản gửi (từ điện thoại/Zalo Web khác)
-    // cũng phải hiện trong hộp thư chung, nếu không hội thoại sẽ thiếu nửa cuộc trò chuyện.
-    const zalo = new Zalo({ logging: process.env.ZALO_DEBUG === "1", selfListen: true });
-        const api = await zalo.login({
+        // cũng phải hiện trong hộp thư chung, nếu không hội thoại sẽ thiếu nửa cuộc trò chuyện.
+        const proxy = normalizeProxy(session.proxy);
+        if (proxy) await requireProxyUsable(proxy);
+        const api = await createZalo(proxy).login({
           imei: session.imei,
           cookie: session.cookie,
           userAgent: session.userAgent,
         });
-        await this.attach(api, session, null);
-        console.log("[zalo-bridge] Đã kết nối lại", accountId);
+        await this.attach(api, session, { proxy });
+        console.log("[zalo-bridge] Đã kết nối lại", accountId, proxy ? `qua proxy ${proxyLabel(proxy)}` : "");
       } catch (error) {
         const text = messageOf(error);
         console.warn("[zalo-bridge] Kết nối lại thất bại", accountId, text);
@@ -314,6 +342,8 @@ export class ZaloBridge {
     const ctx = api.getContext();
     const uidValue = String(ctx.uid);
     const existing = store.getAccount(uidValue);
+    // Proxy đi kèm phiên: giữ nguyên qua các lần khôi phục/kết nối lại.
+    const proxy = normalizeProxy(loginState?.proxy ?? credentials?.proxy ?? null);
 
     let profile = null;
     try {
@@ -337,6 +367,8 @@ export class ZaloBridge {
       label: loginState?.label || existing?.label || undefined,
       status: "CONNECTED",
       error: null,
+      // Chỉ lưu bản tóm tắt (không có mật khẩu) để trang web hiển thị.
+      proxy: proxySummary(proxy),
       createdAt: credentials?.createdAt || new Date().toISOString(),
       lastConnectedAt: new Date().toISOString(),
     };
@@ -351,6 +383,8 @@ export class ZaloBridge {
         avatar: account.avatar,
         phone: account.phone,
         createdAt: account.createdAt,
+        // Mật khẩu proxy chỉ nằm trong tệp phiên (quyền 600), không lên trang web.
+        proxy: proxy ?? null,
       });
     }
 
@@ -442,6 +476,57 @@ export class ZaloBridge {
     } catch (error) {
       if (!/Already started/i.test(messageOf(error))) throw error;
     }
+  }
+
+  /**
+   * Đổi proxy tĩnh cho một kênh đã có phiên đăng nhập.
+   * Có hiệu lực từ lần kết nối lại (không đổi IP giữa phiên đang chạy).
+   */
+  async setAccountProxy(accountId, input = {}) {
+    input = input ?? {};
+    const account = store.getAccount(accountId);
+    if (!account) throw new Error("Không có kênh này trên cầu nối.");
+    const session = store.loadSessions().find((item) => String(item.uid) === String(accountId));
+    if (!session) throw new Error("Không tìm thấy phiên đã lưu của kênh này. Hãy quét QR lại.");
+
+    const current = normalizeProxy(session.proxy);
+    const clear = input.enabled === false || input.clear === true;
+    let proxy = clear ? null : normalizeProxy(input);
+    // Form luôn để trống ô mật khẩu: giữ mật khẩu đang lưu nếu người dùng không nhập lại.
+    if (proxy && !proxy.password && input.keepPassword && current?.password) {
+      proxy = { ...proxy, password: current.password };
+    }
+    if (proxy) await requireProxyUsable(proxy);
+
+    store.saveSession({ ...session, proxy: proxy ?? null });
+    store.updateAccount(accountId, { proxy: proxySummary(proxy) });
+    this.broadcast("account", store.getAccount(accountId));
+    return { proxy: proxySummary(proxy) };
+  }
+
+  /**
+   * Kết nối lại một kênh bằng cookie đã lưu — dùng sau khi đổi proxy hoặc khi
+   * người dùng muốn ép lấy IP mới. Không xoá lịch sử/hội thoại đã đồng bộ.
+   */
+  async reconnectAccount(accountId) {
+    const session = store.loadSessions().find((item) => String(item.uid) === String(accountId));
+    if (!session) throw new Error("Không tìm thấy phiên đã lưu của kênh này. Hãy quét QR lại.");
+    const proxy = normalizeProxy(session.proxy);
+    if (proxy) await requireProxyUsable(proxy);
+
+    const previous = this.clients.get(accountId);
+    if (previous?.listener) {
+      previous.live = false;
+      try { previous.listener.stop(); } catch { /* bỏ qua */ }
+    }
+
+    const api = await createZalo(proxy).login({
+      imei: session.imei,
+      cookie: session.cookie,
+      userAgent: session.userAgent,
+    });
+    const account = await this.attach(api, session, { proxy });
+    return { account, proxy: proxySummary(proxy) };
   }
 
   async logout(accountId) {

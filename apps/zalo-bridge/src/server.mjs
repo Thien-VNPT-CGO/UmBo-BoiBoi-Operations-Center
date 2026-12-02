@@ -17,6 +17,7 @@ import {
 } from "./config.mjs";
 import * as store from "./store.mjs";
 import { ZaloBridge } from "./zalo.mjs";
+import { testProxy } from "./proxy.mjs";
 import { flushStore } from "./store.mjs";
 
 ensureDirs();
@@ -229,8 +230,20 @@ td{padding:6px 12px;border-bottom:1px solid #eee}</style>
 
     if (req.method === "POST" && path === "/accounts/login") {
       const body = await readJson(req);
-      const result = await bridge.beginLogin({ label: body.label });
+      const result = await bridge.beginLogin({ label: body.label, proxy: body.proxy });
       sendJson(res, 200, { ok: true, ...result });
+      return;
+    }
+
+    /**
+     * Kiểm tra proxy tĩnh trước khi lưu/đăng nhập: gọi ra một dịch vụ IP công khai
+     * qua proxy và trả về IP thoát + độ trễ. Mật khẩu không bao giờ bị ghi log.
+     */
+    if (req.method === "POST" && path === "/proxy/test") {
+      const body = await readJson(req);
+      const result = await testProxy(body.proxy ?? body);
+      // Bọc trong `test` để cờ `ok` của HTTP không lẫn với kết quả kiểm tra.
+      sendJson(res, 200, { ok: true, test: result });
       return;
     }
 
@@ -249,7 +262,7 @@ td{padding:6px 12px;border-bottom:1px solid #eee}</style>
       return;
     }
 
-    const accountMatch = path.match(/^\/accounts\/([^/]+)(?:\/(refresh|sync|logout))?$/);
+    const accountMatch = path.match(/^\/accounts\/([^/]+)(?:\/(refresh|sync|logout|proxy|reconnect))?$/);
     if (accountMatch) {
       const accountId = decodeURIComponent(accountMatch[1]);
       const action = accountMatch[2] || "";
@@ -257,6 +270,19 @@ td{padding:6px 12px;border-bottom:1px solid #eee}</style>
       if (req.method === "POST" && action === "logout") {
         await bridge.logout(accountId);
         sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (req.method === "POST" && action === "proxy") {
+        const body = await readJson(req);
+        const result = await bridge.setAccountProxy(accountId, body);
+        sendJson(res, 200, { ok: true, ...result });
+        return;
+      }
+
+      if (req.method === "POST" && action === "reconnect") {
+        const result = await bridge.reconnectAccount(accountId);
+        sendJson(res, 200, { ok: true, account: result.account, proxy: result.proxy });
         return;
       }
 

@@ -97,6 +97,25 @@ Thiếu quyền, thao tác bị chặn kèm toast và ghi audit `permission.deni
 - **Tự kết nối lại:** khi socket bị Zalo đóng (đổi thiết bị, mạng chập chờn), cầu nối tự đăng nhập lại
   bằng cookie đã lưu — 5 lần, giãn 15 giây → 5 phút. Nếu vẫn thất bại, kênh chuyển `EXPIRED` và cần quét QR lại.
 
+### Proxy tĩnh cho từng kênh
+
+- **Vì sao:** cầu nối chạy trên máy chủ/VPS nên mọi request tới Zalo mang IP của máy đó. Proxy tĩnh giúp
+  che IP datacenter và giữ nguyên “vị trí” của tài khoản giữa các lần đăng nhập.
+- **Thêm kênh:** trong modal QR mở mục **Proxy tĩnh cho tài khoản**, nhập giao thức (HTTP/HTTPS), host/IP,
+  cổng, tên đăng nhập/mật khẩu (nếu có), bấm **Kiểm tra proxy** để xem IP thoát + độ trễ, rồi tạo mã QR.
+  Mã QR được tạo **qua proxy đó**; proxy lỗi thì cầu nối báo lỗi và **không** tạo mã thay vì quay về IP máy chủ.
+- **Kênh đã có phiên:** nút **Proxy** trên thẻ kênh mở hộp thoại cấu hình. **Lưu** chỉ ghi cấu hình (áp dụng
+  ở lần khôi phục/kết nối lại kế tiếp); **Lưu & kết nối lại** áp dụng ngay bằng cookie đã lưu (không xoá hội
+  thoại). **Tắt proxy** để quay về IP máy chủ.
+- Proxy được áp dụng cho **cả HTTP API lẫn WebSocket** của zca-js (đăng nhập QR, gửi/nhận tin, đồng bộ lịch sử).
+  Mật khẩu proxy chỉ lưu trong tệp phiên `apps/zalo-bridge/.data/sessions/*.json` (quyền `600`), API chỉ trả
+  `hasPassword`, không bao giờ trả mật khẩu hay ghi vào log.
+- **Chọn proxy:** HTTP/HTTPS tĩnh IPv4 Việt Nam (residential hoặc 4G/LTE), một IP riêng cho một tài khoản,
+  hỗ trợ `CONNECT` + WSS, độ trễ thấp, cố định lâu dài. Tránh proxy free, proxy xoay và proxy datacenter dùng chung.
+  Đổi proxy liên tục hoặc đổi giữa phiên còn rủi ro hơn để nguyên IP máy chủ.
+- **Giới hạn:** proxy chỉ giảm một tín hiệu bị quét. zca-js vẫn là API không chính thức nên Zalo có thể kiểm tra
+  fingerprint/hành vi (tốc độ gửi, thêm bạn hàng loạt) và khoá tài khoản. SOCKS5 chưa hỗ trợ.
+
 ### Nhân viên & ca làm
 
 - Danh sách nhân viên, vai trò, số hội thoại đang phụ trách, số ca, trạng thái “Đang trực”.

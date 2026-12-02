@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle, ArrowLeft, CalendarClock, CheckCircle2, Clock, Copy, Download,
   ExternalLink, FileText, History, Image as ImageIcon, Inbox, Info, Link2, Loader2, LogOut, MapPin, MessageCircleMore,
-  Mic, MoreHorizontal, Pencil, Phone, Plus, QrCode, Radio, RefreshCw, Reply, Search, Send, ShieldAlert, Smartphone,
+  Mic, MoreHorizontal, Network, Pencil, Phone, Plus, QrCode, Radio, RefreshCw, Reply, Search, Send, ShieldAlert, ShieldCheck, Smartphone,
   Smile, Sticker, Trash2, UserCheck, Users, Video, Wifi, WifiOff, X,
 } from "lucide-react";
 import { PageHeader } from "../components/layout";
@@ -11,15 +11,15 @@ import { useApp } from "../store/AppStore";
 import { cn, fmtTime, initials, timeAgo } from "../lib/utils";
 import {
   bridgeAccounts, bridgeBackfill, bridgeCancelLogin, bridgeConversations, bridgeHealth, bridgeLoginState, bridgeLogout,
-  bridgeMarkRead, bridgeMessages, bridgeRecall, bridgeRefresh, bridgeSend, bridgeSendAttachment,
-  bridgeStartLogin, bridgeSyncHistory,
+  bridgeMarkRead, bridgeMessages, bridgeRecall, bridgeReconnect, bridgeRefresh, bridgeSend, bridgeSendAttachment,
+  bridgeSetProxy, bridgeStartLogin, bridgeSyncHistory, bridgeTestProxy,
   bridgeTyping, bridgeEvents, bridgeStateFromError, storeBridgeUrl, storeBridgeToken,
-  type ZaloLoginState,
+  type ZaloLoginState, type ZaloProxyTestResult,
 } from "../lib/zaloBridge";
 import { authApi } from "../lib/authApi";
 import type {
   ZaloAccount, ZaloAccountStatus, ZaloAttachment, ZaloConversation, ZaloMessage, ZaloPinnedMessage,
-  ZaloReaction, ZaloShift, ZaloSyncEvent, ZaloMessageStatus,
+  ZaloProxyInput, ZaloProxySummary, ZaloReaction, ZaloShift, ZaloSyncEvent, ZaloMessageStatus,
 } from "../lib/types";
 import { EmojiPicker, MessageReactions, TypingIndicator, ChatToolbar, ImageViewer, type ImageViewerItem } from "../components/chat";
 
@@ -213,6 +213,8 @@ export default function ZaloHub() {
     el.style.height = `${Math.min(132, el.scrollHeight)}px`;
   }, [draft, selectedId]);
   const [qrOpen, setQrOpen] = useState(false);
+  /** Kênh đang mở hộp thoại cấu hình proxy tĩnh. */
+  const [proxyAccount, setProxyAccount] = useState<ZaloAccount | null>(null);
   const [shiftOpen, setShiftOpen] = useState(false);
   const [editingShift, setEditingShift] = useState<ZaloShift | null>(null);
   const [confirm, setConfirm] = useState<{ kind: "logout" | "sync"; accountId: string } | null>(null);
@@ -1755,6 +1757,7 @@ export default function ZaloHub() {
                   onRefresh={() => { void refreshAccount(account.id); }}
                   onSync={() => setConfirm({ kind: "sync", accountId: account.id })}
                   onLogout={() => setConfirm({ kind: "logout", accountId: account.id })}
+                  onProxy={() => setProxyAccount(account)}
                 />
               ))}
             </div>
@@ -1920,6 +1923,22 @@ export default function ZaloHub() {
         onClose={() => setQrOpen(false)}
         bridgeUrl={bridgeUrl}
         onConnected={() => { void reload(); }}
+      />
+
+      <ProxyModal
+        open={Boolean(proxyAccount)}
+        account={proxyAccount}
+        bridgeUrl={bridgeUrl}
+        onClose={() => setProxyAccount(null)}
+        onSaved={() => {
+          addToast({
+            title: "Đã cập nhật proxy cho kênh",
+            body: "Cấu hình được áp dụng khi cầu nối tạo mã QR, khôi phục phiên hoặc kết nối lại.",
+            severity: "P3",
+            route: "/zalo-hub",
+          });
+          void reload();
+        }}
       />
 
       <ShiftModal
@@ -2328,7 +2347,7 @@ function AttachmentView({ attachment, self, onOpenImage }: {
 /* ------------------------------------------------------------------ */
 
 function AccountRow({
-  account, sync, conversations, unread, canManage, canConnect, onLabel, onRefresh, onSync, onLogout,
+  account, sync, conversations, unread, canManage, canConnect, onLabel, onRefresh, onSync, onLogout, onProxy,
 }: {
   account: ZaloAccount;
   sync?: ZaloSyncEvent;
@@ -2340,6 +2359,7 @@ function AccountRow({
   onRefresh: () => void;
   onSync: () => void;
   onLogout: () => void;
+  onProxy: () => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [label, setLabel] = useState(account.label ?? "");
@@ -2400,6 +2420,9 @@ function AccountRow({
             <ToneChip label={meta.label} tone={meta.tone} dot />
             {unread > 0 && <ToneChip label={`${unread} chưa đọc`} tone="brand" />}
             {syncing && <ToneChip label="Đang đồng bộ" tone="info" dot />}
+            {account.proxy?.enabled && (
+              <ToneChip label={`Proxy ${account.proxy.host}:${account.proxy.port}`} tone="info" />
+            )}
           </div>
           <p className="mt-0.5 truncate text-[0.68rem] text-muted">
             uid <span className="font-mono">{account.uid}</span>
@@ -2437,6 +2460,9 @@ function AccountRow({
           </button>
           <button className="btn btn-sm" onClick={onSync} disabled={!canManage && !canConnect} title="Đồng bộ lịch sử 30 ngày">
             <Download size={12} /> Đồng bộ
+          </button>
+          <button className="btn btn-sm" onClick={onProxy} disabled={!canManage} title="Cấu hình proxy tĩnh cho kênh này">
+            <Network size={12} /> Proxy
           </button>
           <button className="btn btn-sm btn-danger" onClick={onLogout} disabled={!canManage} title="Ngắt phiên trên máy này">
             <LogOut size={12} /> Ngắt
@@ -2522,6 +2548,150 @@ function LoginQrCard({ login, index, busy, onCancel, onRetry }: {
   );
 }
 
+/* ------------------------------------------------------------------ */
+/*  Proxy tĩnh cho kênh Zalo                                           */
+/* ------------------------------------------------------------------ */
+
+type ProxyForm = {
+  protocol: "http" | "https";
+  host: string;
+  port: string;
+  username: string;
+  password: string;
+};
+
+const EMPTY_PROXY_FORM: ProxyForm = { protocol: "http", host: "", port: "", username: "", password: "" };
+
+/** Đổ cấu hình đang lưu vào form; mật khẩu luôn để trống (không trả về trình duyệt). */
+function proxyFormFrom(summary?: ZaloProxySummary | null): ProxyForm {
+  if (!summary?.enabled) return { ...EMPTY_PROXY_FORM };
+  return {
+    protocol: summary.protocol === "https" ? "https" : "http",
+    host: summary.host,
+    port: summary.port ? String(summary.port) : "",
+    username: summary.username ?? "",
+    password: "",
+  };
+}
+
+/** Form → payload gửi cầu nối. `null` = không dùng proxy. */
+function proxyInputFrom(form: ProxyForm, keepPassword = true): ZaloProxyInput | null {
+  const host = form.host.trim();
+  if (!host) return null;
+  return {
+    enabled: true,
+    protocol: form.protocol,
+    host,
+    port: form.port.trim(),
+    username: form.username.trim() || undefined,
+    password: form.password || undefined,
+    keepPassword: keepPassword && !form.password,
+  };
+}
+
+function proxyFieldError(form: ProxyForm): string | null {
+  if (!form.host.trim()) return null;
+  if (!form.port.trim()) return "Chưa nhập cổng proxy (ví dụ 8080).";
+  const port = Number(form.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return "Cổng proxy phải là số từ 1 đến 65535.";
+  return null;
+}
+
+function ProxyFields({ form, onChange, disabled }: {
+  form: ProxyForm;
+  onChange: (next: ProxyForm) => void;
+  disabled?: boolean;
+}) {
+  const set = (patch: Partial<ProxyForm>) => onChange({ ...form, ...patch });
+  return (
+    <div className="space-y-2">
+      <div className="grid gap-2 sm:grid-cols-[7.5rem_minmax(0,1fr)_6rem]">
+        <label className="block">
+          <span className="mb-1 block text-[0.66rem] font-medium text-muted">Giao thức</span>
+          <select
+            className="input"
+            value={form.protocol}
+            disabled={disabled}
+            onChange={(e) => set({ protocol: e.target.value === "https" ? "https" : "http" })}
+          >
+            <option value="http">HTTP</option>
+            <option value="https">HTTPS</option>
+          </select>
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-[0.66rem] font-medium text-muted">Host / IP proxy</span>
+          <input
+            className="input"
+            value={form.host}
+            disabled={disabled}
+            autoComplete="off"
+            placeholder="113.161.1.10 hoặc proxy.vn"
+            onChange={(e) => set({ host: e.target.value })}
+          />
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-[0.66rem] font-medium text-muted">Cổng</span>
+          <input
+            className="input"
+            value={form.port}
+            disabled={disabled}
+            inputMode="numeric"
+            placeholder="8080"
+            onChange={(e) => set({ port: e.target.value.replace(/[^\d]/g, "").slice(0, 5) })}
+          />
+        </label>
+      </div>
+      <div className="grid gap-2 sm:grid-cols-2">
+        <label className="block">
+          <span className="mb-1 block text-[0.66rem] font-medium text-muted">Tên đăng nhập (nếu có)</span>
+          <input
+            className="input"
+            value={form.username}
+            disabled={disabled}
+            autoComplete="off"
+            placeholder="Không bắt buộc"
+            onChange={(e) => set({ username: e.target.value })}
+          />
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-[0.66rem] font-medium text-muted">Mật khẩu proxy (nếu có)</span>
+          <input
+            className="input"
+            type="password"
+            value={form.password}
+            disabled={disabled}
+            autoComplete="new-password"
+            placeholder="Không bắt buộc"
+            onChange={(e) => set({ password: e.target.value })}
+          />
+        </label>
+      </div>
+    </div>
+  );
+}
+
+function ProxyTestLine({ result, testing }: { result: ZaloProxyTestResult | null; testing: boolean }) {
+  if (testing) {
+    return (
+      <p className="flex items-center gap-1 text-[0.68rem] text-muted">
+        <Loader2 size={11} className="animate-spin" /> Đang gọi thử qua proxy…
+      </p>
+    );
+  }
+  if (!result) return null;
+  return result.ok ? (
+    <p className="flex flex-wrap items-center gap-1 text-[0.68rem] text-ok">
+      <CheckCircle2 size={11} /> Proxy hoạt động
+      {result.ip ? <>· IP thoát <span className="font-semibold">{result.ip}</span></> : null}
+      {result.latencyMs ? ` · ${result.latencyMs} ms` : ""}
+    </p>
+  ) : (
+    <p className="flex items-start gap-1 text-[0.68rem] text-danger">
+      <AlertTriangle size={11} className="mt-0.5 shrink-0" /> {result.error || "Proxy không hoạt động."}
+    </p>
+  );
+}
+
 function QrLoginModal({ open, onClose, bridgeUrl, onConnected }: {
   open: boolean; onClose: () => void; bridgeUrl: string; onConnected: () => void;
 }) {
@@ -2529,14 +2699,20 @@ function QrLoginModal({ open, onClose, bridgeUrl, onConnected }: {
   const [logins, setLogins] = useState<ZaloLoginState[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showProxy, setShowProxy] = useState(false);
+  const [proxyForm, setProxyForm] = useState<ProxyForm>(EMPTY_PROXY_FORM);
+  const [proxyTest, setProxyTest] = useState<ZaloProxyTestResult | null>(null);
+  const [testing, setTesting] = useState(false);
   const completedRef = useRef<Set<string>>(new Set());
 
   const start = async (prefill?: string) => {
+    const fieldError = proxyFieldError(proxyForm);
+    if (fieldError) { setError(fieldError); return; }
     setBusy(true);
     setError(null);
     const finalLabel = (prefill ?? label).trim();
     try {
-      const result = await bridgeStartLogin(finalLabel || undefined, bridgeUrl);
+      const result = await bridgeStartLogin(finalLabel || undefined, proxyInputFrom(proxyForm, false), bridgeUrl);
       setLogins((prev) => [{
         id: result.loginId,
         label: finalLabel || `Tài khoản ${prev.length + 1}`,
@@ -2560,9 +2736,30 @@ function QrLoginModal({ open, onClose, bridgeUrl, onConnected }: {
       setLabel("");
       setError(null);
       setBusy(false);
+      setShowProxy(false);
+      setProxyForm(EMPTY_PROXY_FORM);
+      setProxyTest(null);
+      setTesting(false);
       completedRef.current = new Set();
     }
   }, [open]);
+
+  const testProxyConfig = async () => {
+    if (!proxyForm.host.trim()) { setError("Nhập host proxy trước khi kiểm tra."); return; }
+    const fieldError = proxyFieldError(proxyForm);
+    if (fieldError) { setError(fieldError); return; }
+    setError(null);
+    setTesting(true);
+    setProxyTest(null);
+    try {
+      const result = await bridgeTestProxy(proxyInputFrom(proxyForm, false), bridgeUrl);
+      setProxyTest(result.test);
+    } catch (err) {
+      setProxyTest({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setTesting(false);
+    }
+  };
 
   // Theo dõi tất cả mã QR đang mở song song (dùng ref để không reset interval mỗi lần có tin).
   const loginsRef = useRef<ZaloLoginState[]>([]);
@@ -2647,6 +2844,62 @@ function QrLoginModal({ open, onClose, bridgeUrl, onConnected }: {
           Nhãn chỉ lưu trên máy này để phân biệt các kênh. Mỗi tài khoản cần quét bằng điện thoại đang đăng nhập chính tài khoản đó.
         </p>
 
+        <div className="rounded-xl border border-line bg-surface-2/50">
+          <button
+            type="button"
+            className="flex w-full flex-wrap items-center gap-2 px-3 py-2 text-left"
+            onClick={() => setShowProxy((value) => !value)}
+            aria-expanded={showProxy}
+          >
+            <Network size={14} className="text-brand" />
+            <span className="text-xs font-semibold text-ink">Proxy tĩnh cho tài khoản</span>
+            {proxyForm.host.trim() ? (
+              <ToneChip label={`${proxyForm.host}:${proxyForm.port || "?"}`} tone="info" />
+            ) : (
+              <span className="text-[0.66rem] text-muted">Đang dùng IP của máy chạy cầu nối</span>
+            )}
+            <span className="ml-auto text-[0.66rem] text-muted">{showProxy ? "Thu gọn" : "Mở rộng"}</span>
+          </button>
+          {showProxy && (
+            <div className="space-y-2 border-t border-line px-3 py-2.5">
+              <p className="text-[0.66rem] leading-relaxed text-muted">
+                Nên dùng <span className="font-semibold text-ink-2">proxy tĩnh IPv4 Việt Nam</span> (HTTP/HTTPS, không dùng proxy xoay)
+                và <span className="font-semibold text-ink-2">mỗi tài khoản một proxy riêng</span>. Proxy giúp che IP máy chủ và giữ nguyên
+                “vị trí” mỗi lần đăng nhập, nhưng không bảo đảm Zalo không quét vì zca-js là API không chính thức.
+              </p>
+              <ProxyFields
+                form={proxyForm}
+                disabled={busy}
+                onChange={(next) => { setProxyForm(next); setProxyTest(null); }}
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" className="btn btn-sm" onClick={() => { void testProxyConfig(); }} disabled={testing || busy}>
+                  {testing ? <Loader2 size={12} className="animate-spin" /> : <ShieldCheck size={12} />} Kiểm tra proxy
+                </button>
+                {proxyForm.host.trim() && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => { setProxyForm(EMPTY_PROXY_FORM); setProxyTest(null); }}
+                    disabled={busy}
+                  >
+                    <X size={12} /> Không dùng proxy
+                  </button>
+                )}
+                <div className="min-w-0 flex-1">
+                  <ProxyTestLine result={proxyTest} testing={testing} />
+                </div>
+              </div>
+              {proxyForm.host.trim() && (
+                <p className="text-[0.64rem] text-muted">
+                  Mã QR bên dưới sẽ được tạo <span className="font-semibold text-ink-2">qua proxy này</span>. Nếu proxy không kết nối được,
+                  cầu nối báo lỗi và không tạo mã thay vì quay về IP máy chủ.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+
         {logins.length === 0 ? (
           <>
             <div className="grid grid-cols-3 gap-2 text-center text-[0.68rem] text-muted">
@@ -2692,6 +2945,129 @@ function QrLoginModal({ open, onClose, bridgeUrl, onConnected }: {
           <span className="font-semibold">Cảnh báo:</span> cầu nối dùng zca-js, không phải API chính thức. Zalo có thể cảnh báo hoặc khoá tài khoản
           nếu phát hiện đăng nhập tự động. Chỉ kết nối tài khoản do bạn sở hữu hoặc được chủ tài khoản cho phép.
         </div>
+      </div>
+    </Modal>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/*  Modal proxy tĩnh cho kênh                                          */
+/* ------------------------------------------------------------------ */
+
+function ProxyModal({ open, account, bridgeUrl, onClose, onSaved }: {
+  open: boolean;
+  account: ZaloAccount | null;
+  bridgeUrl: string;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [form, setForm] = useState<ProxyForm>(EMPTY_PROXY_FORM);
+  const [test, setTest] = useState<ZaloProxyTestResult | null>(null);
+  const [testing, setTesting] = useState(false);
+  const [saving, setSaving] = useState<"save" | "reconnect" | "off" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setForm(proxyFormFrom(account?.proxy));
+    setTest(null);
+    setError(null);
+    setTesting(false);
+    setSaving(null);
+  }, [open, account]);
+
+  const runTest = async () => {
+    if (!form.host.trim()) { setError("Nhập host proxy trước khi kiểm tra."); return; }
+    const fieldError = proxyFieldError(form);
+    if (fieldError) { setError(fieldError); return; }
+    setError(null);
+    setTesting(true);
+    setTest(null);
+    try {
+      const result = await bridgeTestProxy(proxyInputFrom(form, false), bridgeUrl);
+      setTest(result.test);
+    } catch (err) {
+      setTest({ ok: false, error: err instanceof Error ? err.message : String(err) });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const save = async (mode: "save" | "reconnect" | "off") => {
+    if (!account) return;
+    const fieldError = mode === "off" ? null : proxyFieldError(form);
+    if (fieldError) { setError(fieldError); return; }
+    setSaving(mode);
+    setError(null);
+    try {
+      await bridgeSetProxy(
+        account.id,
+        mode === "off" ? { enabled: false } : proxyInputFrom(form, true),
+        bridgeUrl,
+      );
+      // Đổi proxy giữa phiên đang chạy dễ bị Zalo gắn cờ nên mặc định chỉ lưu;
+      // người dùng chọn “Lưu & kết nối lại” nếu muốn áp dụng ngay.
+      if (mode === "reconnect") await bridgeReconnect(account.id, bridgeUrl);
+      onSaved();
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(null);
+    }
+  };
+
+  const busy = saving !== null;
+  const hasProxy = Boolean(account?.proxy?.enabled);
+
+  return (
+    <Modal
+      open={open}
+      onClose={busy ? () => { /* đang lưu, không đóng */ } : onClose}
+      title="Proxy tĩnh cho kênh Zalo"
+      subtitle={account ? (account.label || account.name) : ""}
+      footer={(
+        <div className="flex flex-wrap items-center gap-2">
+          {hasProxy && (
+            <button className="btn btn-danger btn-sm" onClick={() => { void save("off"); }} disabled={busy}>
+              <X size={12} /> Tắt proxy
+            </button>
+          )}
+          <span className="flex-1" />
+          <button className="btn btn-sm" onClick={onClose} disabled={busy}>Đóng</button>
+          <button className="btn btn-sm" onClick={() => { void save("save"); }} disabled={busy}>
+            {saving === "save" ? <Loader2 size={12} className="animate-spin" /> : <ShieldCheck size={12} />} Lưu
+          </button>
+          <button className="btn btn-primary btn-sm" onClick={() => { void save("reconnect"); }} disabled={busy}>
+            {saving === "reconnect" ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />} Lưu &amp; kết nối lại
+          </button>
+        </div>
+      )}
+    >
+      <div className="space-y-3">
+        <div className="rounded-lg border border-line bg-surface-2/60 px-3 py-2 text-[0.68rem] leading-relaxed text-muted">
+          Proxy chỉ áp dụng cho tài khoản này: dùng khi tạo mã QR, khi khôi phục phiên sau khi khởi động lại và khi tự kết nối lại.
+          Nếu proxy lỗi, kênh báo <span className="font-semibold text-ink-2">mất kết nối</span> thay vì lặng lẽ quay về IP máy chủ.
+        </div>
+
+        <ProxyFields form={form} onChange={(next) => { setForm(next); setTest(null); }} disabled={busy} />
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button className="btn btn-sm" onClick={() => { void runTest(); }} disabled={testing || busy}>
+            {testing ? <Loader2 size={12} className="animate-spin" /> : <Network size={12} />} Kiểm tra proxy
+          </button>
+          <div className="min-w-0 flex-1">
+            <ProxyTestLine result={test} testing={testing} />
+          </div>
+        </div>
+
+        <p className="text-[0.66rem] leading-relaxed text-muted">
+          Nên dùng <span className="font-semibold text-ink-2">một IP tĩnh Việt Nam cho một tài khoản</span>, không đổi proxy sau khi đã đăng nhập.
+          Đổi IP giữa phiên dễ bị Zalo coi là “đăng nhập từ vị trí lạ”. Nếu kênh đang chạy ổn, chỉ nên lưu cấu hình rồi áp dụng vào lần
+          kết nối lại kế tiếp.
+        </p>
+
+        {error && <p className="text-[0.7rem] text-danger">{error}</p>}
       </div>
     </Modal>
   );
